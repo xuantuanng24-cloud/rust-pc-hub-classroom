@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Rust PC Hub — Phòng Máy & S25 Remote</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Màn hình đăng nhập bảo mật -->
+  <div id="login-overlay" class="login-overlay">
+    <div class="login-card">
+      <img src="/static/icons/icon-192.png" alt="Rust PC Hub" class="login-logo" />
+      <h1>Rust PC Hub & Phòng Máy</h1>
+      <p>Nhập Mã PIN truy cập (hoặc mật khẩu Admin) hiển thị trên máy chủ Windows 10 để điều khiển toàn bộ phòng máy từ điện thoại.</p>
+      <form id="login-form">
+        <input
+          id="access-code-input"
+          type="password"
+          inputmode="text"
+          autocomplete="current-password"
+          placeholder="XXXX-XXXX"
+          class="pin-input"
+          required
+        />
+        <button type="submit" class="primary-btn">Kết nối Máy Chủ & Phòng Máy</button>
+      </form>
+      <div id="login-error" class="error-msg"></div>
+    </div>
+  </div>
+
+  <!-- Khung ứng dụng chính -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <button id="pc-switcher-top" class="pc-switcher-btn" type="button" title="Chọn máy điều khiển">
+        <span id="ws-dot" class="status-dot"></span>
+        <div class="pc-title-wrap">
+          <div id="pc-name-label" class="pc-name">Máy chủ (HOST-PC) ▾</div>
+          <div id="fps-latency-label" class="pc-sub">Đang kết nối...</div>
+        </div>
+      </button>
+
+      <div class="topbar-actions">
+        <button id="toggle-kb-btn" class="chip-btn kb-trigger" type="button">⌨️ Bàn phím</button>
+        <button id="install-pwa-btn" class="chip-btn accent hidden" type="button">📲 Cài App</button>
+        <button id="fullscreen-btn" class="chip-btn" type="button">⛶</button>
+      </div>
+    </header>
+
+    <main class="tab-container">
+      <!-- TAB 1: MÀN HÌNH PC + BÀN DI CHUỘT LAPTOP + BÀN PHÍM S25 -->
+      <section id="tab-screen" class="tab-panel active">
+        <div class="screen-toolbar">
+          <button id="mode-laptop-btn" class="mode-toggle active" type="button">💻 Chuột Laptop</button>
+          <button id="mode-direct-btn" class="mode-toggle" type="button">🖊️ Chạm / S Pen</button>
+          <select id="speed-select" class="mini-select" aria-label="Tốc độ chuột">
+            <option value="1.0">Tốc độ: Chậm</option>
+            <option value="1.55" selected>Tốc độ: Chuẩn</option>
+            <option value="2.3">Tốc độ: Nhanh</option>
+          </select>
+          <select id="quality-select" class="mini-select" aria-label="Chất lượng">
+            <option value="low">4G Mượt</option>
+            <option value="balanced" selected>Cân bằng</option>
+            <option value="hd">Rõ nét HD</option>
+          </select>
+          <button id="reset-zoom-btn" class="mode-toggle hidden" type="button">🔍 100%</button>
+        </div>
+
+        <!-- Nửa trên: Màn hình máy đang điều khiển -->
+        <div id="viewport-wrap" class="viewport-wrap">
+          <canvas id="screen-canvas" width="1280" height="720"></canvas>
+          <div id="lock-banner" class="lock-banner hidden">
+            <div style="font-size: 1.8rem; margin-bottom: 6px;">🔒</div>
+            <strong id="lock-banner-text">Màn hình Windows đang khóa hoặc máy đang tắt</strong>
+            <span style="font-size: 0.76rem; color: #94a3b8; margin-top: 4px;">
+              Vào tab 🏫 Phòng Máy để chuyển sang máy khác hoặc bấm bật nguồn.
+            </span>
+          </div>
+        </div>
+
+        <!-- Nửa dưới: BÀN DI CHUỘT LAPTOP VẬT LÝ -->
+        <div id="laptop-touchpad-deck" class="laptop-touchpad-deck">
+          <div class="touchpad-surface-wrap">
+            <div id="touchpad-area" class="touchpad-main-area">
+              <div id="touch-glow" class="touch-glow"></div>
+              <div class="touchpad-watermark">
+                <strong>🖱️ BÀN DI CHUỘT LAPTOP</strong>
+                Vuốt 1 ngón: Di chuột • Chạm nhẹ: Click trái<br />
+                Chạm 2 ngón: Click phải • Chạm đúp & giữ: Kéo thả
+              </div>
+            </div>
+            <div id="touchpad-scroll-strip" class="touchpad-scroll-strip">
+              <span>▲</span>
+              <span>CUỘN</span>
+              <span>▼</span>
+            </div>
+          </div>
+
+          <div class="laptop-buttons-bar">
+            <button id="hw-left-btn" class="laptop-hw-btn" type="button">Chuột Trái</button>
+            <button id="hw-double-btn" class="laptop-hw-btn secondary" type="button">Nhấp Đúp</button>
+            <button id="hw-drag-btn" class="laptop-hw-btn secondary" type="button">Giữ Kéo</button>
+            <button id="hw-right-btn" class="laptop-hw-btn" type="button">Chuột Phải</button>
+          </div>
+        </div>
+
+        <!-- Ngăn BÀN PHÍM ĐIỆN THOẠI GÕ TRỰC TIẾP -->
+        <div id="kb-drawer" class="kb-drawer hidden">
+          <div class="kb-header-row">
+            <div class="kb-mode-switch">
+              <button id="kb-mode-live" type="button" class="mode-toggle active">⚡ Gõ trực tiếp từng chữ</button>
+              <button id="kb-mode-batch" type="button" class="mode-toggle">📝 Soạn câu rồi gửi</button>
+            </div>
+            <button id="kb-close-btn" type="button" class="chip-btn">Đóng ✕</button>
+          </div>
+
+          <div class="kb-input-wrap">
+            <textarea
+              id="live-kb-area"
+              class="live-kb-textarea"
+              rows="1"
+              placeholder="Gõ bàn phím S25 Ultra (Tiếng Việt có dấu / Giọng nói)..."
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+            ></textarea>
+            <button id="kb-batch-send-btn" type="button" class="chip-btn accent hidden">Gửi ↵</button>
+          </div>
+
+          <div class="quick-keys-strip">
+            <button type="button" class="key-pill" data-hotkey="enter">Enter ↵</button>
+            <button type="button" class="key-pill" data-hotkey="backspace">⌫ Xóa</button>
+            <button type="button" class="key-pill" data-hotkey="esc">Esc</button>
+            <button type="button" class="key-pill" data-hotkey="tab">Tab ⇥</button>
+            <button type="button" class="key-pill" data-hotkey="ctrl+a">Ctrl+A</button>
+            <button type="button" class="key-pill" data-hotkey="ctrl+c">Copy</button>
+            <button type="button" class="key-pill" data-hotkey="ctrl+v">Paste</button>
+            <button type="button" class="key-pill" data-hotkey="ctrl+z">Hoàn tác</button>
+            <button type="button" class="key-pill" data-hotkey="alt+tab">Alt+Tab</button>
+            <button type="button" class="key-pill" data-hotkey="win+d">Desktop</button>
+            <button type="button" class="key-pill" data-hotkey="left">←</button>
+            <button type="button" class="key-pill" data-hotkey="up">↑</button>
+            <button type="button" class="key-pill" data-hotkey="down">↓</button>
+            <button type="button" class="key-pill" data-hotkey="right">→</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: QUẢN LÝ PHÒNG MÁY (1 GIÁO VIÊN + 40 SINH VIÊN) -->
+      <section id="tab-fleet" class="tab-panel">
+        <div id="rooms-strip" class="rooms-strip"></div>
+
+        <div class="batch-bar">
+          <button type="button" class="batch-btn warn" data-room-action="lock">🔒 Khóa phòng</button>
+          <button type="button" class="batch-btn ok" data-room-action="unlock">🔓 Mở khóa</button>
+          <button type="button" class="batch-btn" data-room-action="alert">📢 Nhắn tin</button>
+          <button type="button" class="batch-btn" data-room-action="open_url">🌐 Mở Web</button>
+          <button type="button" class="batch-btn ok" data-room-action="wol">⚡ Bật cả phòng</button>
+          <button type="button" class="batch-btn danger" data-room-action="shutdown">⏻ Tắt cả phòng</button>
+        </div>
+
+        <!-- Hàng Máy Giáo Viên (Máy Chủ Hub) -->
+        <div id="classroom-host-box"></div>
+
+        <div class="card" style="padding: 11px 12px;">
+          <div class="card-title" style="margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+            <span id="fleet-summary-label">Đang tải 40 máy sinh viên...</span>
+            <div style="display: flex; gap: 5px; align-items: center;">
+              <button type="button" id="btn-fleet-mode-40" class="mode-toggle active">🏫 40 Máy</button>
+              <button type="button" id="btn-fleet-mode-cards" class="mode-toggle">🔲 Chi tiết</button>
+              <button type="button" id="btn-open-add-pc" class="chip-btn accent">+ Thêm máy</button>
+              <button type="button" id="btn-open-room-push" class="chip-btn">📤 Gửi/Cài</button>
+              <button type="button" id="btn-refresh-fleet" class="chip-btn">🔄</button>
+            </div>
+          </div>
+          <div id="fleet-grid" class="seats-grid-40"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: TỔ HỢP PHÍM NHANH & CLIPBOARD -->
+      <section id="tab-macros" class="tab-panel">
+        <div class="card">
+          <h2 class="card-title">⚡ Tổ hợp phím điều khiển nhanh</h2>
+          <div class="macro-grid">
+            <button type="button" class="macro-btn" data-hotkey="win+d">🖥️ Desktop<span>Win + D</span></button>
+            <button type="button" class="macro-btn" data-hotkey="alt+tab">🔄 Đổi cửa sổ<span>Alt + Tab</span></button>
+            <button type="button" class="macro-btn" data-hotkey="alt+f4">❌ Đóng cửa sổ<span>Alt + F4</span></button>
+            <button type="button" class="macro-btn" data-hotkey="ctrl+shift+esc">📊 Task Manager<span>Ctrl+Shift+Esc</span></button>
+            <button type="button" class="macro-btn" data-hotkey="win">🪟 Menu Start<span>Phím Windows</span></button>
+            <button type="button" class="macro-btn" data-hotkey="f5">🔃 Làm mới<span>F5</span></button>
+            <button type="button" class="macro-btn" data-hotkey="ctrl+s">💾 Lưu tài liệu<span>Ctrl + S</span></button>
+            <button type="button" class="macro-btn" data-hotkey="ctrl+c">📋 Sao chép<span>Ctrl + C</span></button>
+            <button type="button" class="macro-btn" data-hotkey="ctrl+v">📌 Dán<span>Ctrl + V</span></button>
+            <button type="button" class="macro-btn" data-hotkey="volume_down">🔉 Giảm âm<span>Volume -</span></button>
+            <button type="button" class="macro-btn" data-hotkey="volume_mute">🔇 Tắt tiếng<span>Mute</span></button>
+            <button type="button" class="macro-btn" data-hotkey="volume_up">🔊 Tăng âm<span>Volume +</span></button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">📋 Đồng bộ Khay nhớ tạm (Máy chủ HOST-PC)</h2>
+          <textarea
+            id="clipboard-textarea"
+            class="textarea-box"
+            placeholder="Nội dung copy trên máy chủ hoặc văn bản muốn gửi từ S25 Ultra..."
+          ></textarea>
+          <div class="btn-row">
+            <button type="button" id="btn-pull-clipboard" class="sec-btn">📥 Lấy từ PC</button>
+            <button type="button" id="btn-push-clipboard" class="sec-btn primary">📤 Chép lên PC</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">🌐 Mở trang web trên máy đang chọn</h2>
+          <form id="open-url-form" class="kb-input-wrap">
+            <input id="open-url-input" type="text" class="text-field" placeholder="Ví dụ: docs.google.com..." />
+            <button type="submit" class="chip-btn accent" style="padding: 11px 16px;">Mở</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- TAB 4: QUẢN LÝ & CHUYỂN TỆP TIN MÁY CHỦ -->
+      <section id="tab-files" class="tab-panel">
+        <div id="file-roots-strip" class="roots-strip"></div>
+        <div id="current-path-bar" class="path-bar">Đang tải thư mục máy chủ...</div>
+
+        <div class="btn-row" style="margin-top: 0; margin-bottom: 10px; flex-shrink: 0;">
+          <button type="button" id="btn-parent-dir" class="sec-btn">⬆️ Thư mục cha</button>
+          <label class="sec-btn primary">
+            📤 Tải tệp từ S25 lên máy chủ
+            <input id="file-upload-input" type="file" class="hidden" multiple />
+          </label>
+        </div>
+
+        <div id="file-list" class="file-list"></div>
+      </section>
+
+      <!-- TAB 5: NGUỒN ĐIỆN, TIẾN TRÌNH & BẢO MẬT -->
+      <section id="tab-system" class="tab-panel">
+        <div class="stats-grid">
+          <div class="stat-tile">
+            <div class="stat-label">CPU máy đang chọn</div>
+            <div id="stat-cpu" class="stat-value">--%</div>
+            <div class="progress-track"><div id="bar-cpu" class="progress-fill" style="width: 0%"></div></div>
+          </div>
+          <div class="stat-tile">
+            <div class="stat-label">RAM máy đang chọn</div>
+            <div id="stat-ram" class="stat-value">--%</div>
+            <div class="progress-track"><div id="bar-ram" class="progress-fill" style="width: 0%"></div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">
+            <span id="power-target-title">⚡ Nguồn điện & Màn hình máy đang chọn</span>
+          </h2>
+          <div class="macro-grid">
+            <button type="button" class="macro-btn" data-power="monitor_off">🕶️ Tắt màn vật lý<span>Giấu màn tại bàn</span></button>
+            <button type="button" class="macro-btn" data-power="monitor_on">💡 Bật lại màn<span>Đánh thức màn</span></button>
+            <button type="button" class="macro-btn" data-power="lock_windows">🔒 Khóa Windows<span>Win + L</span></button>
+            <button type="button" class="macro-btn" data-power="sleep">🌙 Ngủ (Sleep)<span>Tiết kiệm điện</span></button>
+            <button type="button" class="macro-btn" data-power="restart">🔄 Khởi động lại<span>Sau 10 giây</span></button>
+            <button type="button" class="macro-btn" data-power="shutdown">⏻ Tắt máy tính<span>Sau 15 giây</span></button>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="sec-btn" data-power="cancel_shutdown">🛑 Hủy lệnh Tắt / Khởi động lại</button>
+            <button type="button" id="btn-wol-active" class="sec-btn success">⚡ Bật máy này (WoL)</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">
+            <span>🚀 Ứng dụng đang mở trên máy chọn</span>
+            <button type="button" id="btn-refresh-stats" class="chip-btn">Làm mới</button>
+          </h2>
+          <div id="system-detail-text" style="font-size: 0.81rem; color: #cbd5e1; margin-bottom: 8px;"></div>
+          <div id="process-list"></div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">🔐 Đổi Mã PIN truy cập điện thoại</h2>
+          <form id="change-code-form" class="form-stack">
+            <input id="old-code-input" type="password" class="text-field" placeholder="Mã PIN hiện tại" required />
+            <input id="new-code-input" type="password" class="text-field" placeholder="Mã PIN mới (tối thiểu 6 ký tự)" required />
+            <div class="btn-row" style="margin-top: 2px;">
+              <button type="submit" class="sec-btn primary">Lưu mã mới</button>
+              <button type="button" id="btn-logout" class="sec-btn danger">Đăng xuất</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+
+    <!-- Thanh điều hướng 5 mục dưới cùng chuẩn One UI -->
+    <nav class="bottom-nav">
+      <button type="button" class="nav-item active" data-tab="tab-screen">
+        <span class="nav-icon">💻</span>
+        <span>Chuột & Màn</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="tab-fleet">
+        <span class="nav-icon">🏫</span>
+        <span>Phòng Máy</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="tab-macros">
+        <span class="nav-icon">⚡</span>
+        <span>Phím tắt</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="tab-files">
+        <span class="nav-icon">📁</span>
+        <span>Tệp tin</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="tab-system">
+        <span class="nav-icon">⏻</span>
+        <span>Nguồn & PC</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Modal Thêm Máy Mới Vào Phòng -->
+  <div id="modal-add-pc" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="card-title">
+        <span>➕ Thêm máy mới vào phòng</span>
+        <button type="button" class="chip-btn" id="close-add-pc">Đóng ✕</button>
+      </div>
+      <form id="add-pc-form" class="form-stack">
+        <select id="add-pc-room" class="text-field"></select>
+        <input id="add-pc-name" type="text" class="text-field" placeholder="Tên máy (VD: SV-08)" required />
+        <input id="add-pc-ip" type="text" class="text-field" placeholder="Địa chỉ IP (VD: 10.0.0.108)" required />
+        <input id="add-pc-mac" type="text" class="text-field" placeholder="Địa chỉ MAC (cho Wake-on-LAN, tùy chọn)" />
+        <input id="add-pc-seat" type="number" min="1" max="40" class="text-field" placeholder="Số vị trí trên sơ đồ (1-40, bỏ trống tự chọn)" />
+        <button type="submit" class="primary-btn">Lưu vào phòng máy</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Can Thiệp Trực Tiếp 1 Máy (Hoặc Cả Phòng): Chuyển dữ liệu, Cài phần mềm, Đóng/Mở -->
+  <div id="modal-intervene" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="card-title">
+        <span id="intervene-title">Can thiệp máy</span>
+        <button type="button" class="chip-btn" id="close-intervene">Đóng ✕</button>
+      </div>
+      <div id="intervene-meta" style="font-size: 0.78rem; color: #94a3b8; margin-bottom: 10px;"></div>
+      <div id="intervene-actions" class="macro-grid" style="margin-bottom: 12px;"></div>
+
+      <div class="card" style="margin-bottom: 10px; padding: 11px;">
+        <div class="card-title" style="margin-bottom: 7px;">📤 Chuyển dữ liệu / Cài phần mềm (.exe/.msi)</div>
+        <div class="form-stack">
+          <input id="push-dest-input" type="text" class="text-field" value="%USERPROFILE%\Desktop\Tai_Lieu_Tu_Giao_Vien" placeholder="Thư mục lưu trên máy sinh viên" />
+          <label style="font-size: 0.8rem; display: flex; align-items: center; gap: 6px;">
+            <input id="push-run-check" type="checkbox" /> Tự chạy cài đặt sau khi gửi xong
+          </label>
+          <label class="sec-btn primary">
+            Chọn tệp từ S25 Ultra để gửi
+            <input id="push-file-picker" type="file" class="hidden" />
+          </label>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 0; padding: 11px;">
+        <div class="card-title" style="margin-bottom: 7px;">📦 Cài phần mềm qua Winget</div>
+        <form id="winget-form" class="kb-input-wrap">
+          <input id="winget-pkg-input" type="text" class="text-field" placeholder="VD: Google.Chrome, 7zip.7zip..." required />
+          <button type="submit" class="chip-btn accent" style="padding: 10px 14px;">Cài</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

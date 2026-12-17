@@ -1,0 +1,20 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Compiled executables & runtime tools (cloudflared.exe, etc.)
+/dist/
+/tools/
+*.exe
+*.dll
+
+# Sensitive runtime configs, tokens, DBs, logs, and QR images
+/data/
+/screenshots/
+/client_package/
+*.log
+QR_Ket_Noi_S25_Ultra.png
+config.json
+db.json
+tunnel_info.json
+agent_config.json

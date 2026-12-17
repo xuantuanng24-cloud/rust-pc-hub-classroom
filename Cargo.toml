@@ -1,0 +1,6 @@
+[workspace]
+members = ["shared", "lab_admin", "lab_agent"]
+resolver = "2"
+
+[profile.release]
+opt-level = 2
