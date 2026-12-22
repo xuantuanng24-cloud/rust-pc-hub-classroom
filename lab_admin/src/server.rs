@@ -359,6 +359,72 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
         return;
     }
 
+    // 2b. Android APK Self-Updater & Direct Download (No auth required for initial APK install)
+    if req.method == "GET" && req.path == "/api/android/version" {
+        let base_dir = { state.lock().unwrap().base_dir.clone() };
+        let apk_path = base_dir.join("RustPCHub.apk");
+        let ver_path = base_dir.join("apk_version.json");
+        let available = apk_path.is_file();
+        let (version_code, version_name, notes) = if ver_path.is_file() {
+            let v: Value = fs::read_to_string(&ver_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or(Value::Null);
+            (
+                v["versionCode"].as_u64().unwrap_or(1),
+                v["versionName"].as_str().unwrap_or("1.0.0").to_string(),
+                v["notes"]
+                    .as_str()
+                    .unwrap_or("Bản cập nhật mới từ Rust PC Hub")
+                    .to_string(),
+            )
+        } else {
+            (1, "1.0.0".to_string(), "Bản cài đặt Android APK đầu tiên".to_string())
+        };
+        let size = apk_path.metadata().map(|m| m.len()).unwrap_or(0);
+        write_json(
+            stream,
+            "200 OK",
+            json!({
+                "ok": true,
+                "available": available,
+                "versionCode": version_code,
+                "versionName": version_name,
+                "size": size,
+                "notes": notes
+            }),
+        );
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/android/app.apk" {
+        let base_dir = { state.lock().unwrap().base_dir.clone() };
+        let apk_path = base_dir.join("RustPCHub.apk");
+        if apk_path.is_file() {
+            if let Ok(file) = File::open(&apk_path) {
+                let meta_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"RustPCHub.apk\"\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                    meta_len
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let mut reader = BufReader::new(file);
+                let mut buf = [0u8; 65536];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if stream.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                return;
+            }
+        }
+        write_json_err(stream, "404 Not Found", "Chưa có file RustPCHub.apk trong thư mục dist.");
+        return;
+    }
+
     // 3. Mobile Login
     if req.method == "POST" && req.path == "/api/auth/login" {
         let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
