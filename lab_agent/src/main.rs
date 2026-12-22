@@ -2,11 +2,12 @@
 
 use base64::Engine;
 use lab_shared::win_control::{
-    capture_screen_jpeg, enable_dpi_awareness, execute_power_action, get_active_window_title,
-    get_ram_percent, get_screen_size, handle_key_vk, handle_mouse_abs, handle_mouse_button_here,
-    handle_mouse_rel, handle_mouse_scroll, hide_lock_overlay, install_winget, is_locked,
-    kill_process_by_pid, list_visible_processes, open_url_or_app, run_installer, send_hotkey,
-    send_replace_text, send_shortcut, show_alert_box, show_lock_overlay, CpuTracker,
+    capture_screen_jpeg, enable_dpi_awareness, execute_power_action, freeze_input,
+    get_active_window_title, get_ram_percent, get_screen_size, handle_key_vk, handle_mouse_abs,
+    handle_mouse_button_here, handle_mouse_rel, handle_mouse_scroll, hide_lock_overlay,
+    install_winget, is_frozen, is_locked, kill_process_by_pid, list_visible_processes,
+    open_url_or_app, run_installer, send_hotkey, send_replace_text, send_shortcut, show_alert_box,
+    show_lock_overlay, unfreeze_input, CpuTracker,
 };
 use lab_shared::{
     detect_lan_ip, detect_primary_mac, resolve_dest_dir, sanitize_file_name, AgentConfigFile,
@@ -190,6 +191,7 @@ fn main() {
                 screen_w: sw,
                 screen_h: sh,
                 locked: is_locked(),
+                frozen: is_frozen(),
                 cpu: cpu_tracker.sample(),
                 ram_pct: get_ram_percent(),
                 active_window: get_active_window_title(),
@@ -287,6 +289,8 @@ fn main() {
                                 } => match action.as_str() {
                                     "lock" => show_lock_overlay(message),
                                     "unlock" => hide_lock_overlay(),
+                                    "freeze" => freeze_input(),
+                                    "unfreeze" => unfreeze_input(),
                                     "alert" => show_alert_box(message),
                                     "list_processes" => {
                                         let procs = list_visible_processes();
@@ -362,6 +366,7 @@ fn main() {
                         ram_pct: get_ram_percent(),
                         active_window: get_active_window_title(),
                         locked: is_locked(),
+                        frozen: is_frozen(),
                         screen_w: w,
                         screen_h: h,
                     };

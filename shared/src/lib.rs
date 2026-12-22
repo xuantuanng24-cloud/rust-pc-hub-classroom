@@ -90,6 +90,8 @@ pub enum AgentToServerMsg {
         #[serde(rename = "screenH")]
         screen_h: u32,
         locked: bool,
+        #[serde(default)]
+        frozen: bool,
         cpu: u32,
         #[serde(rename = "ramPct")]
         ram_pct: u32,
@@ -104,6 +106,8 @@ pub enum AgentToServerMsg {
         #[serde(rename = "activeWindow")]
         active_window: String,
         locked: bool,
+        #[serde(default)]
+        frozen: bool,
         #[serde(rename = "screenW")]
         screen_w: u32,
         #[serde(rename = "screenH")]

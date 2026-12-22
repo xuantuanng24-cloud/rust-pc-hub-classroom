@@ -8,7 +8,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -19,7 +19,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetDIBits, ReleaseDC, SelectObject,
     SetBkMode, SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-    DT_CENTER, DT_VCENTER, DT_WORDBREAK, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    DT_CENTER, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -32,8 +32,9 @@ use windows_sys::Win32::System::Power::{
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    GetCurrentProcessId, GetCurrentThreadId, GetSystemTimes, OpenProcess,
+    QueryFullProcessImageNameW, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -43,12 +44,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetCursorPos,
-    GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, MessageBoxW, PostMessageW, RegisterClassW, SetCursorPos, SetProcessDPIAware,
-    ShowWindow, TranslateMessage, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MSG,
-    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_PAINT, WNDCLASSW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, MessageBoxW, PostMessageW, PostThreadMessageW,
+    RegisterClassW, SetCursorPos, SetProcessDPIAware, SetWindowsHookExW, ShowWindow,
+    TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED,
+    MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN,
+    SM_CYSCREEN, SW_SHOWNOACTIVATE, SW_SHOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CLOSE, WM_DESTROY,
+    WM_PAINT, WM_QUIT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 
 const CF_UNICODETEXT: u32 = 13;
@@ -57,6 +61,10 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 static LOCK_HWND: AtomicIsize = AtomicIsize::new(0);
 static IS_LOCKED: AtomicBool = AtomicBool::new(false);
 static LOCK_TEXT: Mutex<Option<String>> = Mutex::new(None);
+
+static IS_FROZEN: AtomicBool = AtomicBool::new(false);
+static FREEZE_HWND: AtomicIsize = AtomicIsize::new(0);
+static FREEZE_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
@@ -1039,4 +1047,161 @@ pub fn show_alert_box(message: String) {
             );
         }
     });
+}
+
+// ---------------- Classroom Freeze Mode (Blocks Physical Input, Keeps Screen Visible) ----------------
+
+unsafe extern "system" fn freeze_kbd_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && IS_FROZEN.load(Ordering::Relaxed) && lparam != 0 {
+        let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+        // Allow remote Admin SendInput (LLKHF_INJECTED), block physical student keyboard
+        if (kb.flags & LLKHF_INJECTED) == 0 {
+            return 1;
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+}
+
+unsafe extern "system" fn freeze_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && IS_FROZEN.load(Ordering::Relaxed) && lparam != 0 {
+        let ms = &*(lparam as *const MSLLHOOKSTRUCT);
+        // Allow remote Admin SendInput (LLMHF_INJECTED), block physical student mouse
+        if (ms.flags & LLMHF_INJECTED) == 0 {
+            return 1;
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+}
+
+unsafe extern "system" fn freeze_banner_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let brush = CreateSolidBrush(0x006E4A0C); // icy deep blue BGR
+            FillRect(hdc, &ps.rcPaint, brush);
+            DeleteObject(brush as *mut _);
+
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, 0x00FFF8E0); // crisp ice-white BGR
+            let wide = to_wide("❄ MÁY ĐANG ĐÓNG BĂNG — Vui lòng chú ý nghe giảng");
+            let mut rc: RECT = ps.rcPaint;
+            DrawTextW(
+                hdc,
+                wide.as_ptr(),
+                -1,
+                &mut rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_CLOSE => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            FREEZE_HWND.store(0, Ordering::SeqCst);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn is_frozen() -> bool {
+    IS_FROZEN.load(Ordering::SeqCst)
+}
+
+pub fn freeze_input() {
+    IS_FROZEN.store(true, Ordering::SeqCst);
+    if FREEZE_THREAD_ID.load(Ordering::SeqCst) != 0 {
+        return;
+    }
+
+    thread::spawn(|| unsafe {
+        let tid = GetCurrentThreadId();
+        FREEZE_THREAD_ID.store(tid, Ordering::SeqCst);
+        let hinst = GetModuleHandleW(std::ptr::null());
+
+        let kbd_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(freeze_kbd_proc), hinst, 0);
+        let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(freeze_mouse_proc), hinst, 0);
+
+        let cls_name = to_wide("RustLabFreezeBannerClass");
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(freeze_banner_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: std::ptr::null_mut(),
+            hCursor: std::ptr::null_mut(),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: cls_name.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let (sw, _sh) = get_screen_size();
+        let banner_w = 500i32.min(sw as i32);
+        let banner_x = ((sw as i32) - banner_w) / 2;
+        let title = to_wide("LabControl Freeze");
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            cls_name.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP | WS_VISIBLE,
+            banner_x,
+            6,
+            banner_w,
+            34,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null(),
+        );
+        if !hwnd.is_null() {
+            FREEZE_HWND.store(hwnd as isize, Ordering::SeqCst);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            UpdateWindow(hwnd);
+        }
+
+        let mut msg: MSG = std::mem::zeroed();
+        while IS_FROZEN.load(Ordering::SeqCst) && GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        if !kbd_hook.is_null() {
+            UnhookWindowsHookEx(kbd_hook);
+        }
+        if !mouse_hook.is_null() {
+            UnhookWindowsHookEx(mouse_hook);
+        }
+        let h = FREEZE_HWND.swap(0, Ordering::SeqCst);
+        if h != 0 {
+            DestroyWindow(h as HWND);
+        }
+        FREEZE_THREAD_ID.store(0, Ordering::SeqCst);
+    });
+}
+
+pub fn unfreeze_input() {
+    IS_FROZEN.store(false, Ordering::SeqCst);
+    let h = FREEZE_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            PostMessageW(h as HWND, WM_CLOSE, 0, 0);
+        }
+    }
+    let tid = FREEZE_THREAD_ID.load(Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            PostThreadMessageW(tid, WM_QUIT, 0, 0);
+        }
+    }
 }

@@ -1403,6 +1403,37 @@ impl LabAdminApp {
                                 self.add_m_seat_str.clear();
                                 self.show_add_machine = true;
                             }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("❄ Đóng băng cả phòng")
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(14, 116, 144)),
+                                )
+                                .clicked()
+                            {
+                                let count = self.broadcast_room_action("freeze", "");
+                                self.show_toast(
+                                    format!("Đã ĐÓNG BĂNG thao tác {} máy đang hoạt động!", count),
+                                    false,
+                                );
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("☀ Mở đóng băng").color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(22, 163, 74)),
+                                )
+                                .clicked()
+                            {
+                                let count = self.broadcast_room_action("unfreeze", "");
+                                self.show_toast(
+                                    format!("Đã MỞ ĐÓNG BĂNG {} máy đang hoạt động!", count),
+                                    false,
+                                );
+                            }
                         });
                     });
                 });
@@ -1450,6 +1481,7 @@ impl LabAdminApp {
         let mut action_wol: Option<String> = None;
         let mut action_shutdown: Option<String> = None;
         let mut action_lock_toggle: Option<(String, String, bool)> = None;
+        let mut action_freeze_toggle: Option<(String, String, bool)> = None;
         let mut action_add_seat: Option<usize> = None;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1460,8 +1492,14 @@ impl LabAdminApp {
                         let seat_no = row_idx * cols + col_idx + 1;
                         match slot {
                             Some((m, online, locked, cpu, ram, _win, _user)) => {
+                                let frozen = {
+                                    let st = self.state.lock().unwrap();
+                                    st.live_agents.get(&m.id).map(|a| a.frozen).unwrap_or(false)
+                                };
                                 let border_col = if *online && *locked {
                                     Color32::from_rgb(245, 158, 11)
+                                } else if *online && frozen {
+                                    Color32::from_rgb(56, 189, 248)
                                 } else if *online {
                                     Color32::from_rgb(34, 197, 94)
                                 } else {
@@ -1559,6 +1597,9 @@ impl LabAdminApp {
                                                 if ui.small_button("🖥").on_hover_text("Can thiệp trực tiếp").clicked() {
                                                     action_open = Some(m.id.clone());
                                                 }
+                                                if ui.small_button(if frozen { "☀" } else { "❄" }).on_hover_text(if frozen { "Mở đóng băng" } else { "Đóng băng chuột/phím" }).clicked() {
+                                                    action_freeze_toggle = Some((m.id.clone(), m.name.clone(), !frozen));
+                                                }
                                                 if ui.small_button(if *locked { "🔓" } else { "🔒" }).on_hover_text("Khóa / Mở khóa").clicked() {
                                                     action_lock_toggle = Some((m.id.clone(), m.name.clone(), !*locked));
                                                 }
@@ -1620,6 +1661,18 @@ impl LabAdminApp {
                 self.send_machine_cmd(&id, "unlock", "", 0, "", "");
                 self.show_toast(format!("Đã mở khóa máy {}", name), false);
             }
+        }
+        if let Some((id, name, should_freeze)) = action_freeze_toggle {
+            let act = if should_freeze { "freeze" } else { "unfreeze" };
+            self.send_machine_cmd(&id, act, "", 0, "", "");
+            self.show_toast(
+                if should_freeze {
+                    format!("Đã đóng băng thao tác máy {}", name)
+                } else {
+                    format!("Đã mở đóng băng máy {}", name)
+                },
+                false,
+            );
         }
         if let Some(id) = action_wol {
             let res = {

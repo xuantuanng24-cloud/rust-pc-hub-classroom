@@ -904,6 +904,8 @@
       metaEl.textContent = "Chuyển dữ liệu, cài đặt phần mềm hoặc đóng/mở hàng loạt toàn bộ máy đang Online trong phòng.";
       [
         { lbl: "⚡ Bật cả phòng", act: "wol" },
+        { lbl: "❄️ Đóng băng phòng", act: "freeze" },
+        { lbl: "☀️ Mở đóng băng", act: "unfreeze" },
         { lbl: "🔒 Khóa cả phòng", act: "lock" },
         { lbl: "⏻ Tắt cả phòng", act: "shutdown" },
       ].forEach((b) => {
@@ -941,6 +943,16 @@
           selectTargetMachine(m.id);
         });
         if (!m.is_host) {
+          addActBtn(m.frozen ? "☀️ Mở đóng băng" : "❄️ Đóng băng", async () => {
+            const act = m.frozen ? "unfreeze" : "freeze";
+            const res = await apiFetch("/api/machine/command", {
+              method: "POST",
+              json: { machine_id: m.id, action: act },
+            });
+            showToast(res.message);
+            modalIntervene.classList.add("hidden");
+            refreshFleetData(true);
+          });
           addActBtn(m.locked ? "🔓 Mở khóa" : "🔒 Khóa màn", async () => {
             const act = m.locked ? "unlock" : "lock";
             const res = await apiFetch("/api/machine/command", {
@@ -1188,8 +1200,14 @@
         }
         const badge = document.createElement("span");
         badge.className = "seat-num-badge";
-        badge.style.color = m.online ? (m.locked ? "#fbbf24" : "#4ade80") : "#94a3b8";
-        badge.textContent = `M${String(seatNo).padStart(2, "0")}`;
+        badge.style.color = m.online
+          ? m.locked
+            ? "#fbbf24"
+            : m.frozen
+            ? "#38bdf8"
+            : "#4ade80"
+          : "#94a3b8";
+        badge.textContent = (m.frozen ? "❄" : "") + `M${String(seatNo).padStart(2, "0")}`;
         thumb.appendChild(badge);
 
         const nameEl = document.createElement("div");

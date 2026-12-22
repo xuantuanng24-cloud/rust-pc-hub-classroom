@@ -75,6 +75,7 @@ pub struct LiveAgentState {
     pub tx: Sender<ServerToAgentMsg>,
     pub online: bool,
     pub locked: bool,
+    pub frozen: bool,
     pub cpu: u32,
     pub ram_pct: u32,
     pub active_window: String,
@@ -533,6 +534,10 @@ impl AppState {
             if let Some(a) = self.live_agents.get_mut(machine_id) {
                 a.locked = action == "lock";
             }
+        } else if action == "freeze" || action == "unfreeze" {
+            if let Some(a) = self.live_agents.get_mut(machine_id) {
+                a.frozen = action == "freeze";
+            }
         }
         let name = self
             .db
@@ -586,6 +591,10 @@ impl AppState {
                 if action == "lock" || action == "unlock" {
                     if let Some(a) = self.live_agents.get_mut(&id) {
                         a.locked = action == "lock";
+                    }
+                } else if action == "freeze" || action == "unfreeze" {
+                    if let Some(a) = self.live_agents.get_mut(&id) {
+                        a.frozen = action == "freeze";
                     }
                 }
             }

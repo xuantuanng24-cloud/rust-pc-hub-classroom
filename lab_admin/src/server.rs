@@ -519,6 +519,7 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
             "is_host": true,
             "online": true,
             "locked": false,
+            "frozen": false,
             "cpu": st.host_cpu,
             "ram_pct": st.host_ram,
             "active_window": if st.host_window.is_empty() { "Desktop" } else { &st.host_window },
@@ -556,6 +557,7 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
                     "is_host": false,
                     "online": a.online,
                     "locked": a.locked,
+                    "frozen": a.frozen,
                     "cpu": a.cpu,
                     "ram_pct": a.ram_pct,
                     "active_window": if a.active_window.is_empty() { "Desktop" } else { &a.active_window },
@@ -574,6 +576,7 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
                     "is_host": false,
                     "online": false,
                     "locked": false,
+                    "frozen": false,
                     "cpu": 0,
                     "ram_pct": 0,
                     "active_window": "",
@@ -1577,6 +1580,7 @@ fn handle_agent_websocket(stream: TcpStream, state: SharedState) {
                             screen_w,
                             screen_h,
                             locked,
+                            frozen,
                             cpu,
                             ram_pct,
                             active_window,
@@ -1667,6 +1671,7 @@ fn handle_agent_websocket(stream: TcpStream, state: SharedState) {
                                     tx: tx.clone(),
                                     online: true,
                                     locked,
+                                    frozen,
                                     cpu,
                                     ram_pct,
                                     active_window,
@@ -1692,6 +1697,7 @@ fn handle_agent_websocket(stream: TcpStream, state: SharedState) {
                             ram_pct,
                             active_window,
                             locked,
+                            frozen,
                             screen_w,
                             screen_h,
                         } => {
@@ -1702,6 +1708,7 @@ fn handle_agent_websocket(stream: TcpStream, state: SharedState) {
                                     agent.ram_pct = ram_pct;
                                     agent.active_window = active_window;
                                     agent.locked = locked;
+                                    agent.frozen = frozen;
                                     if screen_w > 0 {
                                         agent.screen_w = screen_w;
                                     }
