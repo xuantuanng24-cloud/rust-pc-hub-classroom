@@ -1846,6 +1846,42 @@
   });
   document.getElementById("btn-admin-log-all").addEventListener("click", () => renderAdminActivityLogs(""));
 
+  // ---------- Auto Update APK ----------
+  async function triggerAppAutoUpdate() {
+    if (window.RustHubNative && typeof window.RustHubNative.checkUpdate === "function") {
+      showToast("Đang kiểm tra phiên bản APK mới từ máy chủ...");
+      window.RustHubNative.checkUpdate();
+      return;
+    }
+    try {
+      const res = await fetch("/api/android/version");
+      const info = await res.json();
+      if (info && info.available) {
+        showToast(`Đang tải RustPCHub.apk v${info.versionName}...`);
+        window.location.href = "/api/android/app.apk";
+      } else {
+        showToast("Chưa có file APK trên máy chủ.");
+      }
+    } catch (err) {
+      showToast("Không kiểm tra được bản cập nhật: " + err.message);
+    }
+  }
+
+  const btnApkUpdateTop = document.getElementById("btn-apk-update");
+  if (btnApkUpdateTop) btnApkUpdateTop.addEventListener("click", triggerAppAutoUpdate);
+  const btnApkUpdateTab = document.getElementById("btn-check-apk-update-tab");
+  if (btnApkUpdateTab) btnApkUpdateTab.addEventListener("click", triggerAppAutoUpdate);
+  const apkVerLabel = document.getElementById("apk-version-label");
+  if (apkVerLabel) {
+    if (window.RustHubNative && typeof window.RustHubNative.getAppVersion === "function") {
+      try {
+        apkVerLabel.textContent = `Phiên bản App đang cài: v${window.RustHubNative.getAppVersion()}`;
+      } catch (_) {}
+    } else {
+      apkVerLabel.textContent = "Đang chạy trên trình duyệt / PWA";
+    }
+  }
+
   // ---------- Boot ----------
   (async () => {
     if (!authToken) return;

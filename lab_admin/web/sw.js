@@ -1,4 +1,4 @@
-const CACHE_NAME = "rust-pc-hub-v6";
+const CACHE_NAME = "rust-pc-hub-v7";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",
