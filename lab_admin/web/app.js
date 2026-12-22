@@ -181,6 +181,14 @@
     if (adminBtn) {
       adminBtn.classList.toggle("hidden", currentUser.role !== "admin");
     }
+    const filesNav = document.querySelector('.nav-item[data-tab="tab-files"]');
+    if (filesNav) {
+      filesNav.classList.toggle("hidden", currentUser.role !== "admin");
+    }
+    const changeCodeCard = document.getElementById("change-code-form")?.closest(".card");
+    if (changeCodeCard) {
+      changeCodeCard.classList.toggle("hidden", currentUser.role !== "admin");
+    }
     loginOverlay.classList.add("hidden");
     appShell.classList.remove("hidden");
     updateTopBarTitle();
@@ -1162,6 +1170,14 @@
       const data = await apiFetch("/api/machines");
       roomsCache = data.rooms || [];
       machinesCache = data.machines || [];
+      if (currentUser.role !== "admin" && targetMachineId === "HOST-PC") {
+        if (machinesCache.length > 0) {
+          targetMachineId = machinesCache[0].id;
+          sendWsJson({ type: "switch_machine", machine_id: targetMachineId });
+        } else {
+          targetMachineId = "";
+        }
+      }
       updateTopBarTitle();
       if (render) {
         renderRoomsStrip();

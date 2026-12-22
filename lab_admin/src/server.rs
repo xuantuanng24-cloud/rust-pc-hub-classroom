@@ -555,6 +555,10 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
     }
 
     if req.method == "POST" && req.path == "/api/auth/change-pin" {
+        if actor.role != "admin" {
+            write_json_err(stream, "403 Forbidden", "Chỉ tài khoản Admin mới được đổi Mã PIN.");
+            return;
+        }
         let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         let cur = body_json["current_pin"].as_str().unwrap_or("");
         let new_pin = body_json["new_pin"].as_str().unwrap_or("");
@@ -584,24 +588,26 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
     if req.method == "GET" && req.path == "/api/machines" {
         let st = state.lock().unwrap();
         let mut machines = Vec::new();
-        machines.push(json!({
-            "id": HOST_PC_ID,
-            "name": format!("{} (Máy chủ Hub)", st.host_name),
-            "ip": st.server_ip,
-            "mac": st.host_mac,
-            "room_id": "all",
-            "seat": 0,
-            "is_host": true,
-            "online": true,
-            "locked": false,
-            "frozen": false,
-            "cpu": st.host_cpu,
-            "ram_pct": st.host_ram,
-            "active_window": if st.host_window.is_empty() { "Desktop" } else { &st.host_window },
-            "screen_w": st.host_screen_w,
-            "screen_h": st.host_screen_h,
-            "thumbnail": st.host_thumb_b64
-        }));
+        if actor.role == "admin" {
+            machines.push(json!({
+                "id": HOST_PC_ID,
+                "name": format!("{} (Máy chủ Hub)", st.host_name),
+                "ip": st.server_ip,
+                "mac": st.host_mac,
+                "room_id": "all",
+                "seat": 0,
+                "is_host": true,
+                "online": true,
+                "locked": false,
+                "frozen": false,
+                "cpu": st.host_cpu,
+                "ram_pct": st.host_ram,
+                "active_window": if st.host_window.is_empty() { "Desktop" } else { &st.host_window },
+                "screen_w": st.host_screen_w,
+                "screen_h": st.host_screen_h,
+                "thumbnail": st.host_thumb_b64
+            }));
+        }
 
         let mut list: Vec<&MachineRecord> = st.db.machines.values().collect();
         list.sort_by(|a, b| {
@@ -903,6 +909,10 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
     if req.method == "GET" && req.path == "/api/machine/thumb" {
         let machine_id = req.params.get("machine_id").map(|s| s.as_str()).unwrap_or(HOST_PC_ID);
         if machine_id == HOST_PC_ID {
+            if actor.role != "admin" {
+                write_json_err(stream, "403 Forbidden", "Không có quyền xem màn hình Máy chủ Admin.");
+                return;
+            }
             if let Some(frame) = capture_screen_jpeg(400, 50) {
                 write_http_response(
                     stream,
@@ -938,6 +948,14 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
     if req.method == "POST" && req.path == "/api/machine/command" {
         let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         let machine_id = body["machine_id"].as_str().unwrap_or(HOST_PC_ID);
+        if actor.role != "admin" && (machine_id == HOST_PC_ID || machine_id.is_empty()) {
+            write_json_err(
+                stream,
+                "403 Forbidden",
+                "Chỉ tài khoản Admin mới được điều khiển Máy chủ (HOST-PC). Bạn chỉ được phép điều khiển các phòng máy khác.",
+            );
+            return;
+        }
         let action = body["action"].as_str().unwrap_or("");
         let message = body["message"].as_str().unwrap_or("");
         let pid = body["pid"].as_u64().unwrap_or(0) as u32;
@@ -992,6 +1010,10 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
             .map(|s| s.as_str())
             .unwrap_or(HOST_PC_ID);
         if machine_id == HOST_PC_ID {
+            if actor.role != "admin" {
+                write_json_err(stream, "403 Forbidden", "Không có quyền xem tiến trình Máy chủ Admin.");
+                return;
+            }
             let procs = list_visible_processes();
             write_json(stream, "200 OK", json!({ "ok": true, "processes": procs }));
         } else {
@@ -1020,6 +1042,14 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
     if req.method == "POST" && req.path == "/api/machine/input" {
         let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         let machine_id = body["machine_id"].as_str().unwrap_or(HOST_PC_ID);
+        if actor.role != "admin" && (machine_id == HOST_PC_ID || machine_id.is_empty()) {
+            write_json_err(
+                stream,
+                "403 Forbidden",
+                "Chỉ tài khoản Admin mới được nhập liệu trên Máy chủ (HOST-PC).",
+            );
+            return;
+        }
         let mtype = body["type"].as_str().unwrap_or("");
         if mtype == "key_replace" {
             let bs = body["backspaces"].as_u64().unwrap_or(0) as u32;
@@ -1058,11 +1088,19 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
 
     // 6. Host Clipboard
     if req.method == "GET" && req.path == "/api/clipboard" {
+        if actor.role != "admin" {
+            write_json_err(stream, "403 Forbidden", "Chỉ Admin mới được truy cập clipboard Máy chủ.");
+            return;
+        }
         let txt = get_clipboard_text();
         write_json(stream, "200 OK", json!({ "ok": true, "text": txt }));
         return;
     }
     if req.method == "POST" && req.path == "/api/clipboard" {
+        if actor.role != "admin" {
+            write_json_err(stream, "403 Forbidden", "Chỉ Admin mới được ghi clipboard Máy chủ.");
+            return;
+        }
         let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         let txt = body["text"].as_str().unwrap_or("");
         let ok = set_clipboard_text(txt);
@@ -1079,11 +1117,19 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
 
     // 7. Host File Explorer
     if req.method == "GET" && req.path == "/api/files/roots" {
+        if actor.role != "admin" {
+            write_json_err(stream, "403 Forbidden", "Chỉ tài khoản Admin mới được truy cập tệp tin trên Máy chủ.");
+            return;
+        }
         write_json(stream, "200 OK", json!({ "ok": true, "roots": list_file_roots() }));
         return;
     }
 
     if req.method == "GET" && req.path == "/api/files/list" {
+        if actor.role != "admin" {
+            write_json_err(stream, "403 Forbidden", "Chỉ tài khoản Admin mới được truy cập tệp tin trên Máy chủ.");
+            return;
+        }
         let target = req.params.get("path").map(|s| s.as_str());
         match list_directory(target) {
             Ok(val) => write_json(stream, "200 OK", val),
@@ -1093,6 +1139,10 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
     }
 
     if req.method == "GET" && req.path == "/api/files/download" {
+        if actor.role != "admin" {
+            write_json_err(stream, "403 Forbidden", "Chỉ tài khoản Admin mới được tải tệp từ Máy chủ.");
+            return;
+        }
         let Some(p) = req.params.get("path") else {
             write_json_err(stream, "400 Bad Request", "Thiếu đường dẫn tệp.");
             return;
@@ -1129,6 +1179,10 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
     }
 
     if req.method == "POST" && req.path == "/api/files/upload" {
+        if actor.role != "admin" {
+            write_json_err(stream, "403 Forbidden", "Chỉ tài khoản Admin mới được tải tệp lên Máy chủ.");
+            return;
+        }
         let dir_param = req.params.get("dir").map(|s| s.trim()).unwrap_or("");
         let raw_name = req
             .params
@@ -1404,6 +1458,7 @@ Write-Host \"[OK] HOAN TAT! May nhanh da ket noi ve May chu Hub ({}:{}).\" -Fore
 
 fn handle_mobile_websocket(stream: TcpStream, state: SharedState) {
     let mut initial_machine = HOST_PC_ID.to_string();
+    let mut is_admin = false;
 
     let callback = |req: &Request, response: Response| -> Result<Response, ErrorResponse> {
         let uri = req.uri().to_string();
@@ -1414,11 +1469,12 @@ fn handle_mobile_websocket(stream: TcpStream, state: SharedState) {
                 initial_machine = m.trim().to_string();
             }
         }
-        let ok = {
+        let ident_opt = {
             let st = state.lock().unwrap();
-            st.verify_session_token(provided)
+            st.resolve_session_identity(provided)
         };
-        if ok {
+        if let Some(ident) = ident_opt {
+            is_admin = ident.role == "admin";
             Ok(response)
         } else {
             let mut err = ErrorResponse::new(Some("Unauthorized Mobile Session".to_string()));
@@ -1437,7 +1493,11 @@ fn handle_mobile_websocket(stream: TcpStream, state: SharedState) {
         .set_read_timeout(Some(Duration::from_millis(12)));
 
     let mut target_machine = initial_machine;
-    if target_machine != HOST_PC_ID {
+    if !is_admin && target_machine == HOST_PC_ID {
+        let st = state.lock().unwrap();
+        target_machine = st.db.machines.keys().next().cloned().unwrap_or_default();
+    }
+    if !target_machine.is_empty() && target_machine != HOST_PC_ID {
         let mut st = state.lock().unwrap();
         st.set_focused_machine(Some(target_machine.clone()));
     }
@@ -1461,6 +1521,20 @@ fn handle_mobile_websocket(stream: TcpStream, state: SharedState) {
                 Ok(Message::Text(raw)) => {
                     if let Ok(msg) = serde_json::from_str::<Value>(&raw) {
                         let mtype = msg["type"].as_str().unwrap_or("");
+                        if !is_admin
+                            && (target_machine == HOST_PC_ID || target_machine.is_empty())
+                            && matches!(
+                                mtype,
+                                "mouse_move_abs"
+                                    | "mouse_move_rel"
+                                    | "mouse_btn"
+                                    | "mouse_scroll"
+                                    | "key_replace"
+                                    | "hotkey"
+                            )
+                        {
+                            continue;
+                        }
                         match mtype {
                             "ack" => {
                                 in_flight = in_flight.saturating_sub(1);
@@ -1471,6 +1545,17 @@ fn handle_mobile_websocket(stream: TcpStream, state: SharedState) {
                             }
                             "switch_machine" => {
                                 if let Some(mid) = msg["machine_id"].as_str() {
+                                    if !is_admin && mid == HOST_PC_ID {
+                                        let _ = ws.send(Message::Text(
+                                            json!({
+                                                "type": "status",
+                                                "online": false,
+                                                "message": "Tài khoản nội bộ chỉ được điều khiển các phòng máy khác, không được điều khiển Máy chủ Admin."
+                                            })
+                                            .to_string(),
+                                        ));
+                                        continue;
+                                    }
                                     target_machine = mid.to_string();
                                     last_agent_rev = 0;
                                     in_flight = 0;
@@ -1695,7 +1780,9 @@ fn handle_mobile_websocket(stream: TcpStream, state: SharedState) {
         // 2. Periodic text-input focus check -> auto-open mobile keyboard
         if !paused && last_caret_poll.elapsed() >= Duration::from_millis(260) {
             last_caret_poll = Instant::now();
-            let now_focused = if target_machine == HOST_PC_ID {
+            let now_focused = if target_machine.is_empty() || (!is_admin && target_machine == HOST_PC_ID) {
+                false
+            } else if target_machine == HOST_PC_ID {
                 has_active_caret()
             } else {
                 let st = state.lock().unwrap();
@@ -1715,7 +1802,24 @@ fn handle_mobile_websocket(stream: TcpStream, state: SharedState) {
         // 3. Outbound Binary Frame Streaming
         let interval = Duration::from_millis((1000 / fps.max(1)).max(33));
         if !paused && in_flight < 2 && last_frame_sent.elapsed() >= interval {
-            if target_machine == HOST_PC_ID {
+            if target_machine.is_empty() || (!is_admin && target_machine == HOST_PC_ID) {
+                if !offline_notified {
+                    let msg = if is_admin {
+                        "Chưa có máy nào được chọn."
+                    } else {
+                        "Tài khoản nội bộ chỉ được điều khiển các phòng máy khác (không điều khiển Máy chủ Admin)."
+                    };
+                    let _ = ws.send(Message::Text(
+                        json!({
+                            "type": "status",
+                            "online": false,
+                            "message": msg
+                        })
+                        .to_string(),
+                    ));
+                    offline_notified = true;
+                }
+            } else if target_machine == HOST_PC_ID {
                 let sw = { state.lock().unwrap().host_screen_w.max(1280) };
                 let max_w = ((sw as f64) * scale).round().max(360.0) as u32;
                 if let Some(frame) = capture_screen_jpeg(max_w, quality) {
