@@ -2694,7 +2694,7 @@ impl LabAdminApp {
                         .unwrap_or_else(|| self.add_m_room_id.clone());
                     egui::ComboBox::from_id_salt("add_m_room_combo")
                         .selected_text(cur_r_name)
-                        .width(f32::INFINITY)
+                        .width(350.0)
                         .show_ui(ui, |ui| {
                             for r in &rooms_list {
                                 ui.selectable_value(&mut self.add_m_room_id, r.id.clone(), &r.name);
@@ -2899,190 +2899,6 @@ impl LabAdminApp {
                             confirm_dialog = true;
                         }
                     });
-                });
-        }
-
-        if self.show_add_machine {
-            let rooms_list = {
-                let st = self.state.lock().unwrap();
-                st.db.rooms.clone()
-            };
-            egui::Window::new("Thêm máy mới vào phòng")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.set_width(370.0);
-                    ui.label("Phòng máy:");
-                    let cur_r_name = rooms_list
-                        .iter()
-                        .find(|r| r.id == self.add_m_room_id)
-                        .map(|r| r.name.clone())
-                        .unwrap_or_else(|| self.add_m_room_id.clone());
-                    egui::ComboBox::from_id_salt("add_m_room_combo")
-                        .selected_text(cur_r_name)
-                        .width(f32::INFINITY)
-                        .show_ui(ui, |ui| {
-                            for r in &rooms_list {
-                                ui.selectable_value(&mut self.add_m_room_id, r.id.clone(), &r.name);
-                            }
-                        });
-                    ui.add_space(6.0);
-                    ui.label("Tên máy (VD: SV-08):");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.add_m_name)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(6.0);
-                    ui.label("Địa chỉ IP (VD: 10.0.0.108):");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.add_m_ip)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(6.0);
-                    ui.label("Địa chỉ MAC (cho Wake-on-LAN, tùy chọn):");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.add_m_mac)
-                            .hint_text("AA:BB:CC:DD:EE:FF")
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(6.0);
-                    ui.label("Vị trí chỗ ngồi (1..40, bỏ trống sẽ tự chọn):");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.add_m_seat_str)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(6.0);
-                    ui.label("Ghi chú:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.add_m_note)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Hủy").clicked() {
-                            self.show_add_machine = false;
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("Lưu máy mới").color(Color32::WHITE))
-                                    .fill(Color32::from_rgb(37, 99, 235)),
-                            )
-                            .clicked()
-                        {
-                            let seat = self.add_m_seat_str.trim().parse::<u32>().unwrap_or(0);
-                            let res = {
-                                let mut st = self.state.lock().unwrap();
-                                st.add_or_update_machine(
-                                    &self.add_m_room_id,
-                                    &self.add_m_name,
-                                    &self.add_m_ip,
-                                    &self.add_m_mac,
-                                    seat,
-                                    &self.add_m_note,
-                                )
-                            };
-                            match res {
-                                Ok(rec) => {
-                                    self.add_m_name.clear();
-                                    self.add_m_ip.clear();
-                                    self.add_m_mac.clear();
-                                    self.add_m_seat_str.clear();
-                                    self.add_m_note.clear();
-                                    self.show_add_machine = false;
-                                    self.show_toast(
-                                        format!("Đã thêm {} (Vị trí Máy {:02})", rec.name, rec.seat),
-                                        false,
-                                    );
-                                }
-                                Err(e) => self.show_toast(e, true),
-                            }
-                        }
-                    });
-                });
-        }
-
-        if self.show_room_push {
-            egui::Window::new("📤 Chuyển dữ liệu & Cài phần mềm cả phòng")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.set_width(420.0);
-                    ui.label("1. Chọn tệp hoặc bộ cài (.exe / .msi / .bat / tài liệu) từ máy Admin:");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.push_file_path)
-                                .desired_width(305.0),
-                        );
-                        if ui.button("Chọn tệp...").clicked() {
-                            if let Some(p) = pick_local_file_dialog() {
-                                self.push_file_path = p;
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.label("Thư mục đích trên các máy sinh viên:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.push_dest_dir)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.checkbox(&mut self.push_run_after, "Tự động chạy cài đặt sau khi truyền xong");
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Gửi xuống các máy Online trong phòng")
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(Color32::from_rgb(79, 70, 229)),
-                            )
-                            .clicked()
-                        {
-                            let targets: Vec<String> = {
-                                let st = self.state.lock().unwrap();
-                                st.db
-                                    .machines
-                                    .values()
-                                    .filter(|m| self.selected_room == "all" || m.room_id == self.selected_room)
-                                    .map(|m| m.id.clone())
-                                    .collect()
-                            };
-                            self.trigger_push_file(targets);
-                            self.show_room_push = false;
-                        }
-                    });
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-                    ui.label("2. Hoặc cài phần mềm tự động qua Winget cho cả phòng:");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.winget_pkg_input)
-                                .hint_text("VD: Google.Chrome, 7zip.7zip, VideoLAN.VLC")
-                                .desired_width(290.0),
-                        );
-                        if ui.button("Cài cả phòng").clicked() && !self.winget_pkg_input.trim().is_empty() {
-                            let pkg = self.winget_pkg_input.trim().to_string();
-                            let msg = {
-                                let mut st = self.state.lock().unwrap();
-                                st.dispatch_room_command(&self.selected_room, "install_winget", "", &pkg)
-                            };
-                            match msg {
-                                Ok(m) => self.show_toast(m, false),
-                                Err(e) => self.show_toast(e, true),
-                            }
-                            self.winget_pkg_input.clear();
-                            self.show_room_push = false;
-                        }
-                    });
-
-                    ui.add_space(10.0);
-                    if ui.button("Đóng").clicked() {
-                        self.show_room_push = false;
-                    }
                 });
         }
         if cancel_dialog {
@@ -3406,6 +3222,13 @@ fn takeover_previous_instance() {
 }
 
 fn main() -> eframe::Result<()> {
+    std::panic::set_hook(Box::new(|info| {
+        let log_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("crash_panic.log")))
+            .unwrap_or_else(|| std::path::PathBuf::from("crash_panic.log"));
+        let _ = std::fs::write(log_path, format!("PANIC: {}", info));
+    }));
     takeover_previous_instance();
     let args: Vec<String> = std::env::args().collect();
     let headless = args.iter().any(|a| a == "--headless");
