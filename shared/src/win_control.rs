@@ -45,13 +45,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
-    GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindowVisible, MessageBoxW, PostMessageW, PostThreadMessageW,
-    RegisterClassW, SetCursorPos, SetProcessDPIAware, SetWindowsHookExW, ShowWindow,
-    TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED,
-    MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOWNOACTIVATE, SW_SHOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CLOSE, WM_DESTROY,
-    WM_PAINT, WM_QUIT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetCursorInfo, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
+    GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, LoadCursorW,
+    MessageBoxW, PostMessageW, PostThreadMessageW, RegisterClassW, SetCursorPos,
+    SetProcessDPIAware, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
+    CURSORINFO, GUI_CARETBLINKING, GUITHREADINFO, IDC_IBEAM, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLMHF_INJECTED, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MSG, MSLLHOOKSTRUCT,
+    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CLOSE,
+    WM_DESTROY, WM_PAINT, WM_QUIT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 
@@ -110,6 +111,36 @@ pub fn get_cursor_pos() -> (i32, i32) {
         GetCursorPos(&mut pt);
         (pt.x, pt.y)
     }
+}
+
+/// True when the Windows cursor is currently the I-Beam text selection cursor (hovering/pointing at text input).
+pub fn is_ibeam_cursor() -> bool {
+    unsafe {
+        let mut ci: CURSORINFO = std::mem::zeroed();
+        ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+        if GetCursorInfo(&mut ci) == 0 || ci.hCursor.is_null() {
+            return false;
+        }
+        let ibeam = LoadCursorW(std::ptr::null_mut(), IDC_IBEAM);
+        !ibeam.is_null() && ci.hCursor == ibeam
+    }
+}
+
+/// True when the foreground Windows thread has an active blinking text caret (input box focused).
+pub fn has_active_caret() -> bool {
+    unsafe {
+        let mut gti: GUITHREADINFO = std::mem::zeroed();
+        gti.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        if GetGUIThreadInfo(0, &mut gti) == 0 {
+            return false;
+        }
+        !gti.hwndCaret.is_null() || (gti.flags & GUI_CARETBLINKING) != 0
+    }
+}
+
+/// True when user clicked/focused a text input box or cursor is I-Beam over an input area.
+pub fn is_text_input_focused() -> bool {
+    has_active_caret() || is_ibeam_cursor()
 }
 
 pub fn get_ram_percent() -> u32 {

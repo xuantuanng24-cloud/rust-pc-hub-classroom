@@ -3,8 +3,9 @@ use base64::Engine;
 use chrono::{DateTime, Local};
 use lab_shared::win_control::{
     capture_screen_jpeg, get_clipboard_text, handle_mouse_abs, handle_mouse_button_here,
-    handle_mouse_rel, handle_mouse_scroll, list_visible_processes, pack_s25f_binary_frame,
-    send_hotkey, send_replace_text, set_clipboard_text,
+    handle_mouse_rel, handle_mouse_scroll, has_active_caret, is_text_input_focused,
+    list_visible_processes, pack_s25f_binary_frame, send_hotkey, send_replace_text,
+    set_clipboard_text,
 };
 use lab_shared::{AgentConfigFile, AgentToServerMsg, MachineRecord, ServerToAgentMsg};
 use serde_json::{json, Value};
@@ -1195,6 +1196,8 @@ fn handle_mobile_websocket(stream: TcpStream, state: SharedState) {
     let mut last_frame_sent = Instant::now() - Duration::from_secs(10);
     let mut last_agent_rev: u64 = 0;
     let mut offline_notified = false;
+    let mut prev_caret_focused = false;
+    let mut last_caret_poll = Instant::now();
 
     loop {
         // 1. Drain inbound control JSON messages
@@ -1295,6 +1298,15 @@ fn handle_mobile_websocket(stream: TcpStream, state: SharedState) {
                                         );
                                     } else {
                                         handle_mouse_button_here(btn_str, act_str);
+                                    }
+                                    if btn_num == 0 && matches!(act_str, "click" | "up" | "double") {
+                                        thread::sleep(Duration::from_millis(55));
+                                        if is_text_input_focused() {
+                                            let _ = ws.send(Message::Text(
+                                                json!({ "type": "input_focus", "focused": true })
+                                                    .to_string(),
+                                            ));
+                                        }
                                     }
                                 } else {
                                     let st = state.lock().unwrap();
@@ -1426,7 +1438,27 @@ fn handle_mobile_websocket(stream: TcpStream, state: SharedState) {
             break;
         }
 
-        // 2. Outbound Binary Frame Streaming
+        // 2. Periodic text-input focus check -> auto-open mobile keyboard
+        if !paused && last_caret_poll.elapsed() >= Duration::from_millis(260) {
+            last_caret_poll = Instant::now();
+            let now_focused = if target_machine == HOST_PC_ID {
+                has_active_caret()
+            } else {
+                let st = state.lock().unwrap();
+                st.live_agents
+                    .get(&target_machine)
+                    .map(|a| a.input_focused)
+                    .unwrap_or(false)
+            };
+            if now_focused && !prev_caret_focused {
+                let _ = ws.send(Message::Text(
+                    json!({ "type": "input_focus", "focused": true }).to_string(),
+                ));
+            }
+            prev_caret_focused = now_focused;
+        }
+
+        // 3. Outbound Binary Frame Streaming
         let interval = Duration::from_millis((1000 / fps.max(1)).max(33));
         if !paused && in_flight < 2 && last_frame_sent.elapsed() >= interval {
             if target_machine == HOST_PC_ID {
@@ -1672,6 +1704,7 @@ fn handle_agent_websocket(stream: TcpStream, state: SharedState) {
                                     online: true,
                                     locked,
                                     frozen,
+                                    input_focused: false,
                                     cpu,
                                     ram_pct,
                                     active_window,
@@ -1698,6 +1731,7 @@ fn handle_agent_websocket(stream: TcpStream, state: SharedState) {
                             active_window,
                             locked,
                             frozen,
+                            input_focused,
                             screen_w,
                             screen_h,
                         } => {
@@ -1709,6 +1743,7 @@ fn handle_agent_websocket(stream: TcpStream, state: SharedState) {
                                     agent.active_window = active_window;
                                     agent.locked = locked;
                                     agent.frozen = frozen;
+                                    agent.input_focused = input_focused;
                                     if screen_w > 0 {
                                         agent.screen_w = screen_w;
                                     }

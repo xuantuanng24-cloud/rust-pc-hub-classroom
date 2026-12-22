@@ -76,6 +76,7 @@ pub struct LiveAgentState {
     pub online: bool,
     pub locked: bool,
     pub frozen: bool,
+    pub input_focused: bool,
     pub cpu: u32,
     pub ram_pct: u32,
     pub active_window: String,

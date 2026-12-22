@@ -18,6 +18,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
@@ -475,6 +476,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void checkUpdate() {
             mainHandler.post(() -> checkForApkUpdate(activeBaseUrl, true));
+        }
+
+        @JavascriptInterface
+        public void showKeyboard() {
+            mainHandler.post(() -> {
+                webView.requestFocus();
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT);
+                }
+            });
         }
     }
 }

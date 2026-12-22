@@ -108,6 +108,8 @@ pub enum AgentToServerMsg {
         locked: bool,
         #[serde(default)]
         frozen: bool,
+        #[serde(default)]
+        input_focused: bool,
         #[serde(rename = "screenW")]
         screen_w: u32,
         #[serde(rename = "screenH")]

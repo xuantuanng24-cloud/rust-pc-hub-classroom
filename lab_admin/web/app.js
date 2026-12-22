@@ -303,6 +303,10 @@
             } else {
               lockBanner.classList.add("hidden");
             }
+          } else if (msg.type === "input_focus" && msg.focused) {
+            if (activeTab === "tab-screen" && kbDrawer.classList.contains("hidden")) {
+              openKeyboardDrawer();
+            }
           } else if (msg.type === "pong" && msg.ts) {
             lastPingMs = Math.round(performance.now() - msg.ts);
           }
@@ -703,6 +707,11 @@
     kbDrawer.classList.remove("hidden");
     if (kbLiveMode) resetLiveKbBuffer();
     liveKbArea.focus();
+    if (window.RustHubNative && typeof window.RustHubNative.showKeyboard === "function") {
+      try {
+        window.RustHubNative.showKeyboard();
+      } catch (_) {}
+    }
   }
 
   function closeKeyboardDrawer() {
