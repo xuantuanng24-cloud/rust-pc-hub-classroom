@@ -1,4 +1,6 @@
-use crate::state::{decode_jpeg_to_rgba, LiveAgentState, LiveFrame, SharedState, HOST_PC_ID};
+use crate::state::{
+    decode_jpeg_to_rgba, LiveAgentState, LiveFrame, SessionIdentity, SharedState, HOST_PC_ID,
+};
 use base64::Engine;
 use chrono::{DateTime, Local};
 use lab_shared::win_control::{
@@ -269,12 +271,10 @@ fn extract_bearer_token(req: &ParsedHttpRequest) -> Option<String> {
     None
 }
 
-fn require_mobile_auth(req: &ParsedHttpRequest, state: &SharedState) -> bool {
-    let Some(tok) = extract_bearer_token(req) else {
-        return false;
-    };
+fn resolve_mobile_identity(req: &ParsedHttpRequest, state: &SharedState) -> Option<SessionIdentity> {
+    let tok = extract_bearer_token(req)?;
     let st = state.lock().unwrap();
-    st.verify_session_token(&tok)
+    st.resolve_session_identity(&tok)
 }
 
 fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
@@ -426,17 +426,19 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
         return;
     }
 
-    // 3. Mobile Login
-    if req.method == "POST" && req.path == "/api/auth/login" {
+    // 3. Mobile Login & Self-Registration
+    if req.method == "POST" && req.path == "/api/auth/register" {
         let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-        let code = body_json["access_code"].as_str().unwrap_or("");
-        let client_ip = extract_client_ip(stream, &req.headers);
+        let full_name = body_json["full_name"].as_str().unwrap_or("");
+        let username = body_json["username"].as_str().unwrap_or("");
+        let password = body_json["password"].as_str().unwrap_or("");
+        let phone = body_json["phone"].as_str().unwrap_or("");
 
         let mut st = state.lock().unwrap();
-        match st.verify_mobile_access(code, &client_ip) {
-            Ok(token) => {
+        match st.register_internal_account(full_name, username, password, phone) {
+            Ok(acc) => {
+                let token = st.issue_session_token_for(&acc.username, &acc.role);
                 let pc_name = st.host_name.clone();
-                let username = st.host_user.clone();
                 let mac = st.host_mac.clone();
                 drop(st);
                 write_json(
@@ -444,9 +446,79 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
                     "200 OK",
                     json!({
                         "ok": true,
+                        "message": "Đăng ký tài khoản thành công!",
                         "token": token,
+                        "role": acc.role,
+                        "username": acc.username,
+                        "full_name": acc.full_name,
+                        "phone": acc.phone,
                         "pc_name": pc_name,
-                        "username": username,
+                        "mac": mac
+                    }),
+                );
+            }
+            Err(e) => write_json_err(stream, "400 Bad Request", &e),
+        }
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/auth/login" {
+        let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        let code = body_json["access_code"].as_str().unwrap_or("");
+        let req_user = body_json["username"].as_str().unwrap_or("");
+        let req_pass = body_json["password"].as_str().unwrap_or("");
+        let client_ip = extract_client_ip(stream, &req.headers);
+
+        let mut st = state.lock().unwrap();
+        if !req_user.trim().is_empty() {
+            match st.login_with_credentials(req_user, req_pass, &client_ip) {
+                Ok((token, ident, phone)) => {
+                    let pc_name = st.host_name.clone();
+                    let mac = st.host_mac.clone();
+                    drop(st);
+                    write_json(
+                        stream,
+                        "200 OK",
+                        json!({
+                            "ok": true,
+                            "token": token,
+                            "role": ident.role,
+                            "username": ident.username,
+                            "full_name": ident.full_name,
+                            "phone": phone.unwrap_or_default(),
+                            "pc_name": pc_name,
+                            "mac": mac
+                        }),
+                    );
+                }
+                Err(msg) => write_json_err(stream, "401 Unauthorized", &msg),
+            }
+            return;
+        }
+
+        match st.verify_mobile_access(code, &client_ip) {
+            Ok(token) => {
+                let pc_name = st.host_name.clone();
+                let mac = st.host_mac.clone();
+                let admin_u = st.config.admin_username.clone();
+                st.log_account_activity(
+                    &admin_u,
+                    "Quản trị viên",
+                    "ĐĂNG NHẬP PIN",
+                    &client_ip,
+                    "Đăng nhập bằng mã PIN / Admin",
+                );
+                drop(st);
+                write_json(
+                    stream,
+                    "200 OK",
+                    json!({
+                        "ok": true,
+                        "token": token,
+                        "role": "admin",
+                        "username": admin_u,
+                        "full_name": "Quản trị viên",
+                        "pc_name": pc_name,
                         "mac": mac
                     }),
                 );
@@ -459,10 +531,10 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
     }
 
     // All remaining /api/* endpoints require valid session token
-    if !require_mobile_auth(&req, &state) {
+    let Some(actor) = resolve_mobile_identity(&req, &state) else {
         write_json_err(stream, "401 Unauthorized", "Phiên đăng nhập hết hạn hoặc không hợp lệ.");
         return;
-    }
+    };
 
     // 4. Auth Verify & Change PIN
     if req.method == "GET" && req.path == "/api/auth/verify" {
@@ -473,7 +545,9 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
             json!({
                 "ok": true,
                 "pc_name": st.host_name,
-                "username": st.host_user,
+                "username": actor.username,
+                "full_name": actor.full_name,
+                "role": actor.role,
                 "mac": st.host_mac
             }),
         );
@@ -596,6 +670,143 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
         return;
     }
 
+    if req.method == "GET" && req.path == "/api/accounts" {
+        let st = state.lock().unwrap();
+        if actor.role != "admin" {
+            let own: Vec<Value> = st
+                .accounts
+                .iter()
+                .filter(|a| a.username.eq_ignore_ascii_case(&actor.username))
+                .map(|a| {
+                    json!({
+                        "id": a.id,
+                        "full_name": a.full_name,
+                        "username": a.username,
+                        "phone": a.phone,
+                        "role": a.role,
+                        "created_at": a.created_at,
+                        "last_login": a.last_login
+                    })
+                })
+                .collect();
+            write_json(
+                stream,
+                "200 OK",
+                json!({ "ok": true, "is_admin": false, "accounts": own, "activity_logs": [] }),
+            );
+            return;
+        }
+        let list: Vec<Value> = st
+            .accounts
+            .iter()
+            .map(|a| {
+                json!({
+                    "id": a.id,
+                    "full_name": a.full_name,
+                    "username": a.username,
+                    "phone": a.phone,
+                    "role": a.role,
+                    "created_at": a.created_at,
+                    "last_login": a.last_login
+                })
+            })
+            .collect();
+        write_json(
+            stream,
+            "200 OK",
+            json!({
+                "ok": true,
+                "is_admin": true,
+                "accounts": list,
+                "activity_logs": st.account_activities
+            }),
+        );
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/admin/account-notes" {
+        if actor.role != "admin" {
+            write_json_err(stream, "403 Forbidden", "Chỉ tài khoản Admin mới được xem thư mục ghi chú hoạt động.");
+            return;
+        }
+        let filter_user = req.params.get("username").map(|s| s.trim()).unwrap_or("");
+        let st = state.lock().unwrap();
+        let logs: Vec<_> = st
+            .account_activities
+            .iter()
+            .filter(|e| filter_user.is_empty() || e.username.eq_ignore_ascii_case(filter_user))
+            .cloned()
+            .collect();
+        write_json(stream, "200 OK", json!({ "ok": true, "logs": logs }));
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/machine/notes" {
+        let machine_id = req.params.get("machine_id").map(|s| s.trim()).unwrap_or("");
+        let st = state.lock().unwrap();
+        if machine_id.is_empty() || machine_id == "all" {
+            let mut all_notes = Vec::new();
+            for list in st.machine_notes.values() {
+                all_notes.extend(list.clone());
+            }
+            write_json(stream, "200 OK", json!({ "ok": true, "notes": all_notes }));
+        } else {
+            let list = st.machine_notes.get(machine_id).cloned().unwrap_or_default();
+            write_json(stream, "200 OK", json!({ "ok": true, "notes": list }));
+        }
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/machine/notes/save" {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        let machine_id = body["machine_id"].as_str().unwrap_or("").trim();
+        let note_id = body["note_id"].as_str();
+        let info = body["info"].as_str().unwrap_or("");
+        let status = body["status"].as_str().unwrap_or("Bình thường");
+        let scheduled_date = body["scheduled_date"].as_str().unwrap_or("");
+        let parts_note = body["parts_note"].as_str().unwrap_or("");
+
+        if machine_id.is_empty() {
+            write_json_err(stream, "400 Bad Request", "Thiếu mã máy (machine_id).");
+            return;
+        }
+        if info.trim().is_empty() && parts_note.trim().is_empty() {
+            write_json_err(stream, "400 Bad Request", "Vui lòng nhập thông tin hoặc ghi chú bảo trì/linh kiện.");
+            return;
+        }
+
+        let mut st = state.lock().unwrap();
+        let saved = st.upsert_machine_note(
+            machine_id,
+            note_id,
+            info,
+            status,
+            scheduled_date,
+            parts_note,
+            &actor.username,
+            &actor.full_name,
+        );
+        write_json(
+            stream,
+            "200 OK",
+            json!({ "ok": true, "message": "Đã lưu ghi chú bảo trì máy!", "note": saved }),
+        );
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/machine/notes/delete" {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        let machine_id = body["machine_id"].as_str().unwrap_or("").trim();
+        let note_id = body["note_id"].as_str().unwrap_or("").trim();
+        let mut st = state.lock().unwrap();
+        if st.delete_machine_note(machine_id, note_id, &actor.username, &actor.full_name) {
+            write_json(stream, "200 OK", json!({ "ok": true, "message": "Đã xóa ghi chú máy." }));
+        } else {
+            write_json_err(stream, "404 Not Found", "Không tìm thấy ghi chú này.");
+        }
+        return;
+    }
+
     if req.method == "POST" && req.path == "/api/machine/add" {
         let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         let room_id = body["room_id"].as_str().unwrap_or("room-01");
@@ -607,15 +818,24 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
 
         let mut st = state.lock().unwrap();
         match st.add_or_update_machine(room_id, name, ip, mac, seat, note) {
-            Ok(rec) => write_json(
-                stream,
-                "200 OK",
-                json!({
-                    "ok": true,
-                    "message": format!("Đã thêm {} (Vị trí Máy {}) vào phòng.", rec.name, rec.seat),
-                    "machine": rec
-                }),
-            ),
+            Ok(rec) => {
+                st.log_account_activity(
+                    &actor.username,
+                    &actor.full_name,
+                    "THÊM / CẬP NHẬT MÁY",
+                    &rec.name,
+                    &format!("IP: {} | Phòng: {} | Ghế {}", rec.ip, rec.room_id, rec.seat),
+                );
+                write_json(
+                    stream,
+                    "200 OK",
+                    json!({
+                        "ok": true,
+                        "message": format!("Đã thêm {} (Vị trí Máy {}) vào phòng.", rec.name, rec.seat),
+                        "machine": rec
+                    }),
+                )
+            }
             Err(e) => write_json_err(stream, "400 Bad Request", &e),
         }
         return;
@@ -628,6 +848,13 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
         if st.db.machines.remove(machine_id).is_some() {
             st.save_db();
             st.add_audit("XÓA MÁY", machine_id, "Đã xóa khỏi danh sách phòng máy");
+            st.log_account_activity(
+                &actor.username,
+                &actor.full_name,
+                "XÓA MÁY",
+                machine_id,
+                "Xóa máy khỏi phòng",
+            );
             write_json(stream, "200 OK", json!({ "ok": true, "message": "Đã xóa máy khỏi phòng." }));
         } else {
             write_json_err(stream, "404 Not Found", "Không tìm thấy máy này.");
@@ -658,7 +885,16 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
         };
 
         match st.push_file_to_targets(targets, file_name, req.body.clone(), dest_dir, run_after, run_args) {
-            Ok(msg) => write_json(stream, "200 OK", json!({ "ok": true, "message": msg })),
+            Ok(msg) => {
+                st.log_account_activity(
+                    &actor.username,
+                    &actor.full_name,
+                    "ĐẨY FILE / CÀI PHẦN MỀM",
+                    if machine_id.is_empty() { room_id } else { machine_id },
+                    &format!("File: {} | {}", file_name, msg),
+                );
+                write_json(stream, "200 OK", json!({ "ok": true, "message": msg }))
+            }
             Err(e) => write_json_err(stream, "400 Bad Request", &e),
         }
         return;
@@ -710,7 +946,16 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
 
         let mut st = state.lock().unwrap();
         match st.dispatch_command_to_target(machine_id, action, message, pid, url, shortcut) {
-            Ok(msg) => write_json(stream, "200 OK", json!({ "ok": true, "message": msg })),
+            Ok(msg) => {
+                st.log_account_activity(
+                    &actor.username,
+                    &actor.full_name,
+                    &format!("LỆNH MÁY ({})", action),
+                    machine_id,
+                    &msg,
+                );
+                write_json(stream, "200 OK", json!({ "ok": true, "message": msg }))
+            }
             Err(e) => write_json_err(stream, "400 Bad Request", &e),
         }
         return;
@@ -725,7 +970,16 @@ fn handle_http_request(stream: &mut TcpStream, state: SharedState) {
 
         let mut st = state.lock().unwrap();
         match st.dispatch_room_command(room_id, action, message, url) {
-            Ok(msg) => write_json(stream, "200 OK", json!({ "ok": true, "message": msg })),
+            Ok(msg) => {
+                st.log_account_activity(
+                    &actor.username,
+                    &actor.full_name,
+                    &format!("LỆNH CẢ PHÒNG ({})", action),
+                    room_id,
+                    &msg,
+                );
+                write_json(stream, "200 OK", json!({ "ok": true, "message": msg }))
+            }
             Err(e) => write_json_err(stream, "400 Bad Request", &e),
         }
         return;

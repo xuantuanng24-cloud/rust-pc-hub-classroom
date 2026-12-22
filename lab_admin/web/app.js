@@ -165,7 +165,22 @@
     document.getElementById("power-target-title").textContent = `⚡ Nguồn điện: ${label}`;
   }
 
+  let currentUser = { username: "admin", full_name: "Quản trị viên", role: "admin" };
+
   function enterApp(info) {
+    currentUser = {
+      username: info.username || "admin",
+      full_name: info.full_name || info.username || "Quản trị viên",
+      role: info.role || "admin",
+    };
+    const badge = document.getElementById("current-user-badge");
+    if (badge) {
+      badge.textContent = `${currentUser.full_name} (@${currentUser.username}) • ${currentUser.role === "admin" ? "Quản trị viên (Admin)" : "Tài khoản nội bộ"}`;
+    }
+    const adminBtn = document.getElementById("btn-open-admin-notes");
+    if (adminBtn) {
+      adminBtn.classList.toggle("hidden", currentUser.role !== "admin");
+    }
     loginOverlay.classList.add("hidden");
     appShell.classList.remove("hidden");
     updateTopBarTitle();
@@ -188,6 +203,26 @@
     loginError.textContent = reason;
   }
 
+  // Auth mode tabs (PIN / Tài khoản / Đăng ký)
+  const credLoginForm = document.getElementById("cred-login-form");
+  const registerForm = document.getElementById("register-form");
+  const authTabPin = document.getElementById("auth-tab-pin");
+  const authTabUser = document.getElementById("auth-tab-user");
+  const authTabReg = document.getElementById("auth-tab-reg");
+
+  function setAuthMode(mode) {
+    loginError.textContent = "";
+    loginForm.classList.toggle("hidden", mode !== "pin");
+    credLoginForm.classList.toggle("hidden", mode !== "user");
+    registerForm.classList.toggle("hidden", mode !== "reg");
+    authTabPin.classList.toggle("accent", mode === "pin");
+    authTabUser.classList.toggle("accent", mode === "user");
+    authTabReg.classList.toggle("accent", mode === "reg");
+  }
+  authTabPin.addEventListener("click", () => setAuthMode("pin"));
+  authTabUser.addEventListener("click", () => setAuthMode("user"));
+  authTabReg.addEventListener("click", () => setAuthMode("reg"));
+
   loginForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     loginError.textContent = "";
@@ -201,6 +236,47 @@
       authToken = data.token;
       localStorage.setItem(TOKEN_KEY, authToken);
       accessCodeInput.value = "";
+      enterApp(data);
+    } catch (err) {
+      loginError.textContent = err.message;
+    }
+  });
+
+  credLoginForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    loginError.textContent = "";
+    const username = document.getElementById("login-username-input").value.trim();
+    const password = document.getElementById("login-password-input").value;
+    try {
+      const data = await apiFetch("/api/auth/login", {
+        method: "POST",
+        json: { username, password },
+      });
+      authToken = data.token;
+      localStorage.setItem(TOKEN_KEY, authToken);
+      document.getElementById("login-password-input").value = "";
+      enterApp(data);
+    } catch (err) {
+      loginError.textContent = err.message;
+    }
+  });
+
+  registerForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    loginError.textContent = "";
+    const full_name = document.getElementById("reg-fullname-input").value.trim();
+    const username = document.getElementById("reg-username-input").value.trim();
+    const password = document.getElementById("reg-password-input").value;
+    const phone = document.getElementById("reg-phone-input").value.trim();
+    try {
+      const data = await apiFetch("/api/auth/register", {
+        method: "POST",
+        json: { full_name, username, password, phone },
+      });
+      authToken = data.token;
+      localStorage.setItem(TOKEN_KEY, authToken);
+      registerForm.reset();
+      showToast(data.message || "Đăng ký thành công!");
       enterApp(data);
     } catch (err) {
       loginError.textContent = err.message;
@@ -908,6 +984,11 @@
     const actEl = document.getElementById("intervene-actions");
     actEl.innerHTML = "";
 
+    const notesBtn = document.getElementById("btn-intervene-notes");
+    if (notesBtn) {
+      notesBtn.classList.toggle("hidden", !!target.isRoom);
+    }
+
     if (target.isRoom) {
       titleEl.textContent = `🏫 Cả phòng: ${selectedRoomId === "all" ? "Tất cả" : selectedRoomId}`;
       metaEl.textContent = "Chuyển dữ liệu, cài đặt phần mềm hoặc đóng/mở hàng loạt toàn bộ máy đang Online trong phòng.";
@@ -1583,6 +1664,171 @@
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
+
+  // ---------- Ghi chú bảo trì từng máy & Tài khoản Admin ----------
+  const modalMachineNotes = document.getElementById("modal-machine-notes");
+  const modalAdminAccounts = document.getElementById("modal-admin-accounts");
+  let activeNotesMachineId = "HOST-PC";
+
+  async function loadMachineNotes(machineId) {
+    const listEl = document.getElementById("machine-notes-list");
+    listEl.innerHTML = "<div style='color:#94a3b8;font-size:0.8rem;'>Đang tải ghi chú...</div>";
+    try {
+      const res = await apiFetch(`/api/machine/notes?machine_id=${encodeURIComponent(machineId)}`);
+      const notes = res.notes || [];
+      if (!notes.length) {
+        listEl.innerHTML = "<div style='color:#94a3b8;font-size:0.8rem;'>Chưa có ghi chú bảo trì nào.</div>";
+        return;
+      }
+      listEl.innerHTML = "";
+      notes.forEach((n) => {
+        const card = document.createElement("div");
+        card.style.cssText = "background:rgba(15,23,42,0.7);border:1px solid rgba(148,163,184,0.2);border-radius:10px;padding:9px;margin-bottom:8px;font-size:0.8rem;";
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <strong>${n.machine_name} • ${n.status}</strong>
+            <span style="color:#38bdf8;">📅 ${n.scheduled_date || "Chưa đặt lịch"}</span>
+          </div>
+          ${n.info ? `<div style="color:#cbd5e1;margin-bottom:3px;">ℹ️ ${n.info}</div>` : ""}
+          ${n.parts_note ? `<div style="color:#f8fafc;margin-bottom:4px;">🔧 ${n.parts_note}</div>` : ""}
+          <div style="display:flex;justify-content:space-between;align-items:center;color:#94a3b8;font-size:0.72rem;">
+            <span>✍️ ${n.author_name} (@${n.author_username}) • ${n.updated_at}</span>
+            <span style="display:flex;gap:6px;">
+              <button type="button" class="chip-btn note-edit-btn">Sửa</button>
+              <button type="button" class="chip-btn note-del-btn" style="color:#fca5a5;">Xóa</button>
+            </span>
+          </div>
+        `;
+        card.querySelector(".note-edit-btn").addEventListener("click", () => {
+          activeNotesMachineId = n.machine_id;
+          document.getElementById("note-edit-id").value = n.id;
+          document.getElementById("note-info-input").value = n.info || "";
+          document.getElementById("note-status-select").value = n.status || "Bình thường";
+          document.getElementById("note-date-input").value = n.scheduled_date || "";
+          document.getElementById("note-parts-input").value = n.parts_note || "";
+        });
+        card.querySelector(".note-del-btn").addEventListener("click", async () => {
+          if (!confirm("Xóa ghi chú bảo trì này?")) return;
+          const del = await apiFetch("/api/machine/notes/delete", {
+            method: "POST",
+            json: { machine_id: n.machine_id, note_id: n.id },
+          });
+          showToast(del.message || "Đã xóa");
+          loadMachineNotes(activeNotesMachineId);
+        });
+        listEl.appendChild(card);
+      });
+    } catch (err) {
+      listEl.innerHTML = `<div style="color:#fca5a5;font-size:0.8rem;">${err.message}</div>`;
+    }
+  }
+
+  function openMachineNotesModal(machineId, titleText) {
+    activeNotesMachineId = machineId || "HOST-PC";
+    document.getElementById("notes-machine-title").textContent = `📝 Ghi chú: ${titleText}`;
+    document.getElementById("note-edit-id").value = "";
+    document.getElementById("machine-note-form").reset();
+    document.getElementById("machine-note-form").classList.toggle("hidden", activeNotesMachineId === "all");
+    modalMachineNotes.classList.remove("hidden");
+    loadMachineNotes(activeNotesMachineId);
+  }
+
+  document.getElementById("close-machine-notes").addEventListener("click", () => {
+    modalMachineNotes.classList.add("hidden");
+  });
+
+  document.getElementById("btn-intervene-notes").addEventListener("click", () => {
+    if (!interveneTarget || interveneTarget.isRoom) return;
+    modalIntervene.classList.add("hidden");
+    openMachineNotesModal(interveneTarget.id, interveneTarget.name || interveneTarget.id);
+  });
+
+  document.getElementById("btn-open-all-notes").addEventListener("click", () => {
+    openMachineNotesModal("all", "Tất cả máy trong phòng");
+  });
+
+  document.getElementById("machine-note-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await apiFetch("/api/machine/notes/save", {
+        method: "POST",
+        json: {
+          machine_id: activeNotesMachineId,
+          note_id: document.getElementById("note-edit-id").value || null,
+          info: document.getElementById("note-info-input").value,
+          status: document.getElementById("note-status-select").value,
+          scheduled_date: document.getElementById("note-date-input").value,
+          parts_note: document.getElementById("note-parts-input").value,
+        },
+      });
+      showToast(res.message || "Đã lưu ghi chú!");
+      document.getElementById("note-edit-id").value = "";
+      document.getElementById("machine-note-form").reset();
+      loadMachineNotes(activeNotesMachineId);
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  async function renderAdminActivityLogs(filterUsername = "") {
+    const label = document.getElementById("admin-log-filter-label");
+    const logEl = document.getElementById("admin-activity-list");
+    label.textContent = filterUsername ? `🕒 Nhật ký của @${filterUsername}` : "🕒 Nhật ký hoạt động các tài khoản";
+    try {
+      const res = await apiFetch(`/api/admin/account-notes?username=${encodeURIComponent(filterUsername)}`);
+      const logs = res.logs || [];
+      if (!logs.length) {
+        logEl.innerHTML = "<div style='color:#94a3b8;font-size:0.78rem;'>Chưa có hoạt động nào.</div>";
+        return;
+      }
+      logEl.innerHTML = "";
+      logs.slice(0, 80).forEach((l) => {
+        const row = document.createElement("div");
+        row.style.cssText = "border-bottom:1px solid rgba(148,163,184,0.15);padding:6px 2px;font-size:0.76rem;";
+        row.innerHTML = `
+          <div><strong style="color:#38bdf8;">@${l.username}</strong> (${l.full_name}) • <span style="color:#fbbf24;">${l.action}</span></div>
+          <div style="color:#cbd5e1;">${l.target} — ${l.detail}</div>
+          <div style="color:#64748b;font-size:0.7rem;">${l.time}</div>
+        `;
+        logEl.appendChild(row);
+      });
+    } catch (err) {
+      logEl.innerHTML = `<div style="color:#fca5a5;font-size:0.78rem;">${err.message}</div>`;
+    }
+  }
+
+  async function openAdminAccountsModal() {
+    modalAdminAccounts.classList.remove("hidden");
+    const accEl = document.getElementById("admin-accounts-list");
+    accEl.innerHTML = "<div style='color:#94a3b8;font-size:0.78rem;'>Đang tải...</div>";
+    try {
+      const res = await apiFetch("/api/accounts");
+      const accs = res.accounts || [];
+      if (!accs.length) {
+        accEl.innerHTML = "<div style='color:#94a3b8;font-size:0.78rem;'>Chưa có tài khoản nội bộ nào tự đăng ký.</div>";
+      } else {
+        accEl.innerHTML = "";
+        accs.forEach((a) => {
+          const item = document.createElement("button");
+          item.type = "button";
+          item.className = "sec-btn";
+          item.style.cssText = "width:100%;text-align:left;margin-bottom:5px;padding:7px 10px;font-size:0.78rem;";
+          item.textContent = `👤 ${a.full_name} (@${a.username}) • 📞 ${a.phone} • Đăng nhập: ${a.last_login || a.created_at}`;
+          item.addEventListener("click", () => renderAdminActivityLogs(a.username));
+          accEl.appendChild(item);
+        });
+      }
+      renderAdminActivityLogs("");
+    } catch (err) {
+      accEl.innerHTML = `<div style="color:#fca5a5;font-size:0.78rem;">${err.message}</div>`;
+    }
+  }
+
+  document.getElementById("btn-open-admin-notes").addEventListener("click", openAdminAccountsModal);
+  document.getElementById("close-admin-accounts").addEventListener("click", () => {
+    modalAdminAccounts.classList.add("hidden");
+  });
+  document.getElementById("btn-admin-log-all").addEventListener("click", () => renderAdminActivityLogs(""));
 
   // ---------- Boot ----------
   (async () => {

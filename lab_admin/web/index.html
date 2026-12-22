@@ -19,7 +19,12 @@
     <div class="login-card">
       <img src="/static/icons/icon-192.png" alt="Rust PC Hub" class="login-logo" />
       <h1>Rust PC Hub & Phòng Máy</h1>
-      <p>Nhập Mã PIN truy cập (hoặc mật khẩu Admin) hiển thị trên máy chủ Windows 10 để điều khiển toàn bộ phòng máy từ điện thoại.</p>
+      <p>Đăng nhập bằng Mã PIN Admin, tài khoản nội bộ hoặc tự đăng ký tài khoản mới để theo dõi và quản lý phòng máy.</p>
+      <div class="auth-tabs" style="display:flex;gap:6px;margin-bottom:12px;">
+        <button type="button" id="auth-tab-pin" class="chip-btn accent" style="flex:1;">🔑 Mã PIN</button>
+        <button type="button" id="auth-tab-user" class="chip-btn" style="flex:1;">👤 Tài khoản</button>
+        <button type="button" id="auth-tab-reg" class="chip-btn" style="flex:1;">📝 Đăng ký</button>
+      </div>
       <form id="login-form">
         <input
           id="access-code-input"
@@ -31,6 +36,18 @@
           required
         />
         <button type="submit" class="primary-btn">Kết nối Máy Chủ & Phòng Máy</button>
+      </form>
+      <form id="cred-login-form" class="form-stack hidden">
+        <input id="login-username-input" type="text" class="text-field" placeholder="Tên tài khoản" autocomplete="username" required />
+        <input id="login-password-input" type="password" class="text-field" placeholder="Mật khẩu" autocomplete="current-password" required />
+        <button type="submit" class="primary-btn">Đăng nhập Tài khoản</button>
+      </form>
+      <form id="register-form" class="form-stack hidden">
+        <input id="reg-fullname-input" type="text" class="text-field" placeholder="1. Họ Tên (VD: Nguyễn Văn A)" required />
+        <input id="reg-username-input" type="text" class="text-field" placeholder="2. Tên tài khoản (VD: nguyenvana)" required />
+        <input id="reg-password-input" type="password" class="text-field" placeholder="3. Mật Khẩu (tối thiểu 4 ký tự)" required />
+        <input id="reg-phone-input" type="tel" class="text-field" placeholder="4. Số Điện Thoại (VD: 0912345678)" required />
+        <button type="submit" class="primary-btn">Đăng ký & Kết nối ngay</button>
       </form>
       <a href="/api/android/app.apk" class="sec-btn" style="display:block;margin-top:12px;text-decoration:none;color:#38bdf8;">📲 Tải App APK về Samsung S25 Ultra</a>
       <div id="login-error" class="error-msg"></div>
@@ -289,6 +306,15 @@
         </div>
 
         <div class="card">
+          <h2 class="card-title">
+            <span>👤 Tài khoản đang đăng nhập</span>
+            <button type="button" id="btn-open-admin-notes" class="chip-btn accent hidden">📒 Ghi chú Admin</button>
+          </h2>
+          <div id="current-user-badge" style="font-size: 0.85rem; color: #e2e8f0; margin-bottom: 8px;">Đang kiểm tra...</div>
+          <button type="button" id="btn-open-all-notes" class="sec-btn" style="width:100%;">📝 Xem Lịch Bảo Trì & Ghi Chú Tất Cả Máy</button>
+        </div>
+
+        <div class="card">
           <h2 class="card-title">🔐 Đổi Mã PIN truy cập điện thoại</h2>
           <form id="change-code-form" class="form-stack">
             <input id="old-code-input" type="password" class="text-field" placeholder="Mã PIN hiện tại" required />
@@ -354,6 +380,7 @@
       </div>
       <div id="intervene-meta" style="font-size: 0.78rem; color: #94a3b8; margin-bottom: 10px;"></div>
       <div id="intervene-actions" class="macro-grid" style="margin-bottom: 12px;"></div>
+      <button type="button" id="btn-intervene-notes" class="sec-btn" style="width:100%;margin-bottom:10px;">📝 Ghi chú thông tin, tình trạng & lịch bảo trì máy này</button>
 
       <div class="card" style="margin-bottom: 10px; padding: 11px;">
         <div class="card-title" style="margin-bottom: 7px;">📤 Chuyển dữ liệu / Cài phần mềm (.exe/.msi)</div>
@@ -376,6 +403,50 @@
           <button type="submit" class="chip-btn accent" style="padding: 10px 14px;">Cài</button>
         </form>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal Ghi Chú Bảo Trì & Thay Thế Linh Kiện Từng Máy -->
+  <div id="modal-machine-notes" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="card-title">
+        <span id="notes-machine-title">📝 Ghi chú & Bảo trì máy</span>
+        <button type="button" class="chip-btn" id="close-machine-notes">Đóng ✕</button>
+      </div>
+      <form id="machine-note-form" class="form-stack" style="margin-bottom: 12px;">
+        <input id="note-edit-id" type="hidden" />
+        <input id="note-info-input" type="text" class="text-field" placeholder="Thông tin máy (cấu hình, vị trí, serial...)" />
+        <select id="note-status-select" class="text-field">
+          <option value="Bình thường">🟢 Bình thường</option>
+          <option value="Cần kiểm tra">🟡 Cần kiểm tra</option>
+          <option value="Đang bảo trì">🟠 Đang bảo trì</option>
+          <option value="Cần thay linh kiện">🔴 Cần thay linh kiện</option>
+        </select>
+        <label style="font-size: 0.78rem; color: #94a3b8;">📅 Mốc thời gian lịch bảo trì / thay linh kiện:</label>
+        <input id="note-date-input" type="date" class="text-field" />
+        <textarea id="note-parts-input" rows="3" class="text-field" placeholder="Chi tiết bảo trì, linh kiện cần thay thế hoặc đã thay..."></textarea>
+        <button type="submit" class="primary-btn">Lưu ghi chú máy</button>
+      </form>
+      <div id="machine-notes-list" style="max-height: 260px; overflow-y: auto;"></div>
+    </div>
+  </div>
+
+  <!-- Modal Tài Khoản Nội Bộ & Thư Mục Ghi Chú Admin -->
+  <div id="modal-admin-accounts" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="card-title">
+        <span>📒 Tài khoản & Ghi chú Admin</span>
+        <button type="button" class="chip-btn" id="close-admin-accounts">Đóng ✕</button>
+      </div>
+      <div style="font-size: 0.78rem; color: #94a3b8; margin-bottom: 8px;">
+        Danh sách tài khoản lưu tại <code>data/accounts/</code> và nhật ký hoạt động lưu tại <code>data/admin_notes/accounts/</code>.
+      </div>
+      <div id="admin-accounts-list" style="max-height: 150px; overflow-y: auto; margin-bottom: 10px;"></div>
+      <div class="card-title" style="font-size: 0.86rem; margin-bottom: 6px;">
+        <span id="admin-log-filter-label">🕒 Nhật ký hoạt động các tài khoản</span>
+        <button type="button" id="btn-admin-log-all" class="chip-btn">Tất cả</button>
+      </div>
+      <div id="admin-activity-list" style="max-height: 230px; overflow-y: auto;"></div>
     </div>
   </div>
 

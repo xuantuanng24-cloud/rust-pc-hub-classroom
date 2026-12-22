@@ -14,7 +14,8 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -55,6 +56,57 @@ pub struct PersistedDb {
     pub rooms: Vec<Room>,
     pub machines: HashMap<String, MachineRecord>,
     pub audit_logs: Vec<AuditLogEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InternalAccount {
+    pub id: String,
+    pub full_name: String,
+    pub username: String,
+    pub password_salt: String,
+    pub password_hash: String,
+    pub phone: String,
+    #[serde(default = "default_user_role")]
+    pub role: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub last_login: Option<String>,
+}
+
+fn default_user_role() -> String {
+    "user".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountActivityEntry {
+    pub time: String,
+    pub username: String,
+    pub full_name: String,
+    pub action: String,
+    pub target: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineNote {
+    pub id: String,
+    pub machine_id: String,
+    pub machine_name: String,
+    pub info: String,
+    pub status: String,
+    pub scheduled_date: String,
+    pub parts_note: String,
+    pub author_username: String,
+    pub author_name: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionIdentity {
+    pub username: String,
+    pub full_name: String,
+    pub role: String,
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +183,9 @@ pub struct AppState {
     pub transfer_status_msg: Option<String>,
     pub auth_failures: HashMap<String, Vec<Instant>>,
     pub auth_lockouts: HashMap<String, Instant>,
+    pub accounts: Vec<InternalAccount>,
+    pub account_activities: Vec<AccountActivityEntry>,
+    pub machine_notes: HashMap<String, Vec<MachineNote>>,
 }
 
 pub type SharedState = Arc<Mutex<AppState>>;
@@ -192,6 +247,49 @@ impl AppState {
             d
         };
 
+        let accounts_dir = data_dir.join("accounts");
+        let admin_notes_accounts_dir = data_dir.join("admin_notes").join("accounts");
+        let admin_notes_machines_dir = data_dir.join("admin_notes").join("machines");
+        let _ = fs::create_dir_all(&accounts_dir);
+        let _ = fs::create_dir_all(&admin_notes_accounts_dir);
+        let _ = fs::create_dir_all(&admin_notes_machines_dir);
+
+        let accounts_path = accounts_dir.join("accounts.json");
+        let accounts: Vec<InternalAccount> = if accounts_path.exists() {
+            fs::read_to_string(&accounts_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let activity_path = data_dir.join("admin_notes").join("all_activity.jsonl");
+        let mut account_activities: Vec<AccountActivityEntry> = Vec::new();
+        if let Ok(raw) = fs::read_to_string(&activity_path) {
+            for line in raw.lines().rev().take(500) {
+                if let Ok(entry) = serde_json::from_str::<AccountActivityEntry>(line) {
+                    account_activities.push(entry);
+                }
+            }
+        }
+
+        let mut machine_notes: HashMap<String, Vec<MachineNote>> = HashMap::new();
+        if let Ok(entries) = fs::read_dir(&admin_notes_machines_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                    if let Ok(raw) = fs::read_to_string(&p) {
+                        if let Ok(list) = serde_json::from_str::<Vec<MachineNote>>(&raw) {
+                            if let Some(first) = list.first() {
+                                machine_notes.insert(first.machine_id.clone(), list);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let (sw, sh) = get_screen_size();
         let host_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PCTuanBeo".to_string());
         let host_user = std::env::var("USERNAME").unwrap_or_else(|_| "User".to_string());
@@ -227,6 +325,9 @@ impl AppState {
             transfer_status_msg: None,
             auth_failures: HashMap::new(),
             auth_lockouts: HashMap::new(),
+            accounts,
+            account_activities,
+            machine_notes,
         }
     }
 
@@ -371,27 +472,429 @@ impl AppState {
     }
 
     pub fn issue_session_token(&self) -> String {
+        self.issue_session_token_for(&self.config.admin_username, "admin")
+    }
+
+    pub fn issue_session_token_for(&self, username: &str, role: &str) -> String {
         let exp = unix_now_secs() + 30 * 24 * 3600;
         let nonce = random_hex(12);
-        let payload = format!("{}.{}", exp, nonce);
+        let u_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(username.as_bytes());
+        let r_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(role.as_bytes());
+        let payload = format!("{}.{}.{}.{}", exp, nonce, u_b64, r_b64);
         let sig = hash_password(&self.config.session_secret, &payload);
         format!("{}.{}", payload, sig)
     }
 
-    pub fn verify_session_token(&self, token: &str) -> bool {
+    pub fn resolve_session_identity(&self, token: &str) -> Option<SessionIdentity> {
         let parts: Vec<&str> = token.trim().split('.').collect();
-        if parts.len() != 3 {
-            return false;
+        if parts.len() == 3 {
+            let exp = parts[0].parse::<u64>().ok()?;
+            if exp < unix_now_secs() {
+                return None;
+            }
+            let payload = format!("{}.{}", parts[0], parts[1]);
+            let expected = hash_password(&self.config.session_secret, &payload);
+            if parts[2] == expected {
+                return Some(SessionIdentity {
+                    username: self.config.admin_username.clone(),
+                    full_name: "Quản trị viên".to_string(),
+                    role: "admin".to_string(),
+                });
+            }
+            return None;
         }
-        let Ok(exp) = parts[0].parse::<u64>() else {
-            return false;
+        if parts.len() == 5 {
+            let exp = parts[0].parse::<u64>().ok()?;
+            if exp < unix_now_secs() {
+                return None;
+            }
+            let payload = format!("{}.{}.{}.{}", parts[0], parts[1], parts[2], parts[3]);
+            let expected = hash_password(&self.config.session_secret, &payload);
+            if parts[4] != expected {
+                return None;
+            }
+            let u_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(parts[2])
+                .ok()?;
+            let r_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(parts[3])
+                .ok()?;
+            let username = String::from_utf8(u_bytes).ok()?;
+            let role = String::from_utf8(r_bytes).ok()?;
+            let full_name = if role == "admin" {
+                "Quản trị viên".to_string()
+            } else {
+                self.accounts
+                    .iter()
+                    .find(|a| a.username.eq_ignore_ascii_case(&username))
+                    .map(|a| a.full_name.clone())
+                    .unwrap_or_else(|| username.clone())
+            };
+            return Some(SessionIdentity {
+                username,
+                full_name,
+                role,
+            });
+        }
+        None
+    }
+
+    pub fn verify_session_token(&self, token: &str) -> bool {
+        self.resolve_session_identity(token).is_some()
+    }
+
+    fn safe_slug(input: &str) -> String {
+        input
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    }
+
+    pub fn save_accounts(&self) {
+        let dir = self.base_dir.join("data").join("accounts");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("accounts.json");
+        if let Ok(text) = serde_json::to_string_pretty(&self.accounts) {
+            let _ = fs::write(p, text);
+        }
+    }
+
+    fn write_individual_account_file(&self, acc: &InternalAccount) {
+        let dir = self.base_dir.join("data").join("accounts");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join(format!("{}.txt", Self::safe_slug(&acc.username)));
+        let content = format!(
+            "1. Họ Tên: {}\r\n2. Tên tài khoản: {}\r\n3. Mật Khẩu (Hash SHA-256): {}\r\n4. Số Điện Thoại: {}\r\nVai trò: {}\r\nNgày tạo: {}\r\n",
+            acc.full_name, acc.username, acc.password_hash, acc.phone, acc.role, acc.created_at
+        );
+        let _ = fs::write(p, content);
+    }
+
+    pub fn register_internal_account(
+        &mut self,
+        full_name: &str,
+        username: &str,
+        password: &str,
+        phone: &str,
+    ) -> Result<InternalAccount, String> {
+        let full_name = full_name.trim();
+        let username = username.trim();
+        let password = password.trim();
+        let phone = phone.trim();
+
+        if full_name.len() < 2 {
+            return Err("Vui lòng nhập Họ Tên đầy đủ.".to_string());
+        }
+        if username.len() < 3
+            || username.len() > 32
+            || !username
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        {
+            return Err("Tên tài khoản phải từ 3–32 ký tự (chữ, số, _ hoặc .).".to_string());
+        }
+        if username.eq_ignore_ascii_case(&self.config.admin_username)
+            || username.eq_ignore_ascii_case("admin")
+        {
+            return Err("Không thể dùng tên tài khoản quản trị hệ thống.".to_string());
+        }
+        if self
+            .accounts
+            .iter()
+            .any(|a| a.username.eq_ignore_ascii_case(username))
+        {
+            return Err("Tên tài khoản này đã tồn tại!".to_string());
+        }
+        if password.len() < 4 {
+            return Err("Mật khẩu phải có ít nhất 4 ký tự.".to_string());
+        }
+        if phone.len() < 6 {
+            return Err("Vui lòng nhập Số điện thoại hợp lệ.".to_string());
+        }
+
+        let salt = random_hex(16);
+        let acc = InternalAccount {
+            id: format!("acc_{}", random_hex(6)),
+            full_name: full_name.to_string(),
+            username: username.to_string(),
+            password_salt: salt.clone(),
+            password_hash: hash_password(&salt, password),
+            phone: phone.to_string(),
+            role: "user".to_string(),
+            created_at: Local::now().format("%H:%M:%S %d/%m/%Y").to_string(),
+            last_login: Some(Local::now().format("%H:%M:%S %d/%m/%Y").to_string()),
         };
-        if exp < unix_now_secs() {
-            return false;
+
+        self.write_individual_account_file(&acc);
+        self.accounts.push(acc.clone());
+        self.save_accounts();
+        self.log_account_activity(
+            &acc.username,
+            &acc.full_name,
+            "ĐĂNG KÝ TÀI KHOẢN",
+            &acc.username,
+            &format!("Họ tên: {} | SĐT: {}", acc.full_name, acc.phone),
+        );
+        self.add_audit(
+            "TÀI KHOẢN MỚI",
+            &acc.username,
+            &format!("{} ({}) đã đăng ký tài khoản nội bộ", acc.full_name, acc.phone),
+        );
+        Ok(acc)
+    }
+
+    pub fn login_with_credentials(
+        &mut self,
+        username: &str,
+        password: &str,
+        client_ip: &str,
+    ) -> Result<(String, SessionIdentity, Option<String>), String> {
+        let u = username.trim();
+        let p = password.trim();
+        if u.is_empty() || p.is_empty() {
+            return Err("Vui lòng nhập đầy đủ Tên tài khoản và Mật khẩu.".to_string());
         }
-        let payload = format!("{}.{}", parts[0], parts[1]);
-        let expected = hash_password(&self.config.session_secret, &payload);
-        parts[2] == expected
+        if self.verify_login(u, p) {
+            let tok = self.issue_session_token_for(&self.config.admin_username, "admin");
+            self.log_account_activity(
+                &self.config.admin_username.clone(),
+                "Quản trị viên",
+                "ĐĂNG NHẬP",
+                client_ip,
+                "Đăng nhập tài khoản Admin bằng mật khẩu",
+            );
+            return Ok((
+                tok,
+                SessionIdentity {
+                    username: self.config.admin_username.clone(),
+                    full_name: "Quản trị viên".to_string(),
+                    role: "admin".to_string(),
+                },
+                None,
+            ));
+        }
+
+        let idx_opt = self
+            .accounts
+            .iter()
+            .position(|a| a.username.eq_ignore_ascii_case(u));
+        if let Some(idx) = idx_opt {
+            let matched = {
+                let acc = &self.accounts[idx];
+                hash_password(&acc.password_salt, p) == acc.password_hash
+            };
+            if matched {
+                let now_str = Local::now().format("%H:%M:%S %d/%m/%Y").to_string();
+                self.accounts[idx].last_login = Some(now_str);
+                let acc = self.accounts[idx].clone();
+                self.save_accounts();
+                let tok = self.issue_session_token_for(&acc.username, &acc.role);
+                self.log_account_activity(
+                    &acc.username,
+                    &acc.full_name,
+                    "ĐĂNG NHẬP",
+                    client_ip,
+                    &format!("Đăng nhập từ IP {} (SĐT: {})", client_ip, acc.phone),
+                );
+                self.add_audit(
+                    "ĐĂNG NHẬP",
+                    &acc.username,
+                    &format!("{} đăng nhập từ {}", acc.full_name, client_ip),
+                );
+                return Ok((
+                    tok,
+                    SessionIdentity {
+                        username: acc.username,
+                        full_name: acc.full_name,
+                        role: acc.role,
+                    },
+                    Some(acc.phone),
+                ));
+            }
+        }
+        Err("Tên tài khoản hoặc Mật khẩu không đúng!".to_string())
+    }
+
+    pub fn log_account_activity(
+        &mut self,
+        username: &str,
+        full_name: &str,
+        action: &str,
+        target: &str,
+        detail: &str,
+    ) {
+        let entry = AccountActivityEntry {
+            time: Local::now().format("%H:%M:%S %d/%m/%Y").to_string(),
+            username: username.to_string(),
+            full_name: full_name.to_string(),
+            action: action.to_string(),
+            target: target.to_string(),
+            detail: detail.to_string(),
+        };
+
+        let notes_dir = self.base_dir.join("data").join("admin_notes");
+        let per_acc_dir = notes_dir.join("accounts");
+        let _ = fs::create_dir_all(&per_acc_dir);
+
+        let user_log = per_acc_dir.join(format!("{}.log", Self::safe_slug(username)));
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(user_log) {
+            let _ = writeln!(
+                f,
+                "[{}] {} ({}) | {} -> {} | {}",
+                entry.time, entry.username, entry.full_name, entry.action, entry.target, entry.detail
+            );
+        }
+
+        let all_jsonl = notes_dir.join("all_activity.jsonl");
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(all_jsonl) {
+            if let Ok(line) = serde_json::to_string(&entry) {
+                let _ = writeln!(f, "{}", line);
+            }
+        }
+
+        self.account_activities.insert(0, entry);
+        if self.account_activities.len() > 500 {
+            self.account_activities.truncate(500);
+        }
+    }
+
+    fn save_machine_notes_file(&self, machine_id: &str) {
+        let dir = self
+            .base_dir
+            .join("data")
+            .join("admin_notes")
+            .join("machines");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join(format!("{}.json", Self::safe_slug(machine_id)));
+        let list = self.machine_notes.get(machine_id).cloned().unwrap_or_default();
+        if list.is_empty() {
+            let _ = fs::remove_file(p);
+        } else if let Ok(text) = serde_json::to_string_pretty(&list) {
+            let _ = fs::write(p, text);
+        }
+    }
+
+    pub fn upsert_machine_note(
+        &mut self,
+        machine_id: &str,
+        note_id: Option<&str>,
+        info: &str,
+        status: &str,
+        scheduled_date: &str,
+        parts_note: &str,
+        actor_username: &str,
+        actor_name: &str,
+    ) -> MachineNote {
+        let machine_name = if machine_id == HOST_PC_ID {
+            format!("{} (Máy chủ Hub)", self.host_name)
+        } else {
+            self.db
+                .machines
+                .get(machine_id)
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| machine_id.to_string())
+        };
+        let now_str = Local::now().format("%H:%M:%S %d/%m/%Y").to_string();
+        let list = self
+            .machine_notes
+            .entry(machine_id.to_string())
+            .or_default();
+
+        let saved = if let Some(nid) = note_id.filter(|s| !s.trim().is_empty()) {
+            if let Some(existing) = list.iter_mut().find(|n| n.id == nid) {
+                existing.machine_name = machine_name.clone();
+                existing.info = info.trim().to_string();
+                existing.status = status.trim().to_string();
+                existing.scheduled_date = scheduled_date.trim().to_string();
+                existing.parts_note = parts_note.trim().to_string();
+                existing.author_username = actor_username.to_string();
+                existing.author_name = actor_name.to_string();
+                existing.updated_at = now_str.clone();
+                existing.clone()
+            } else {
+                let n = MachineNote {
+                    id: nid.to_string(),
+                    machine_id: machine_id.to_string(),
+                    machine_name: machine_name.clone(),
+                    info: info.trim().to_string(),
+                    status: status.trim().to_string(),
+                    scheduled_date: scheduled_date.trim().to_string(),
+                    parts_note: parts_note.trim().to_string(),
+                    author_username: actor_username.to_string(),
+                    author_name: actor_name.to_string(),
+                    created_at: now_str.clone(),
+                    updated_at: now_str,
+                };
+                list.insert(0, n.clone());
+                n
+            }
+        } else {
+            let n = MachineNote {
+                id: format!("note_{}", random_hex(6)),
+                machine_id: machine_id.to_string(),
+                machine_name: machine_name.clone(),
+                info: info.trim().to_string(),
+                status: status.trim().to_string(),
+                scheduled_date: scheduled_date.trim().to_string(),
+                parts_note: parts_note.trim().to_string(),
+                author_username: actor_username.to_string(),
+                author_name: actor_name.to_string(),
+                created_at: now_str.clone(),
+                updated_at: now_str,
+            };
+            list.insert(0, n.clone());
+            n
+        };
+
+        self.save_machine_notes_file(machine_id);
+        self.log_account_activity(
+            actor_username,
+            actor_name,
+            "GHI CHÚ BẢO TRÌ MÁY",
+            &machine_name,
+            &format!(
+                "Tình trạng: {} | Lịch: {} | Linh kiện/Ghi chú: {}",
+                saved.status, saved.scheduled_date, saved.parts_note
+            ),
+        );
+        self.add_audit(
+            "GHI CHÚ MÁY",
+            &machine_name,
+            &format!("{} cập nhật: {} ({})", actor_name, saved.status, saved.scheduled_date),
+        );
+        saved
+    }
+
+    pub fn delete_machine_note(
+        &mut self,
+        machine_id: &str,
+        note_id: &str,
+        actor_username: &str,
+        actor_name: &str,
+    ) -> bool {
+        let mut removed = false;
+        if let Some(list) = self.machine_notes.get_mut(machine_id) {
+            let before = list.len();
+            list.retain(|n| n.id != note_id);
+            removed = list.len() != before;
+        }
+        if removed {
+            self.save_machine_notes_file(machine_id);
+            self.log_account_activity(
+                actor_username,
+                actor_name,
+                "XÓA GHI CHÚ MÁY",
+                machine_id,
+                &format!("Đã xóa ghi chú {}", note_id),
+            );
+        }
+        removed
     }
 
     pub fn change_password(&mut self, current: &str, new_pass: &str) -> Result<(), String> {

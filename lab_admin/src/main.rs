@@ -26,6 +26,7 @@ enum ActiveTab {
     Scanner,
     Deploy,
     Audit,
+    AccountsNotes,
     Security,
 }
 
@@ -110,6 +111,13 @@ struct LabAdminApp {
     new_pin_input: String,
     pass_status: String,
 
+    selected_account_filter: String,
+    note_machine_id: String,
+    note_info_input: String,
+    note_status_input: String,
+    note_date_input: String,
+    note_parts_input: String,
+
     toast_msg: Option<(String, Instant, bool)>,
 }
 
@@ -184,6 +192,13 @@ impl LabAdminApp {
             cur_pin_input: String::new(),
             new_pin_input: String::new(),
             pass_status: String::new(),
+
+            selected_account_filter: String::new(),
+            note_machine_id: state::HOST_PC_ID.to_string(),
+            note_info_input: String::new(),
+            note_status_input: "Bình thường".to_string(),
+            note_date_input: String::new(),
+            note_parts_input: String::new(),
 
             toast_msg: None,
         }
@@ -562,6 +577,13 @@ impl LabAdminApp {
                     self.active_tab == ActiveTab::Audit,
                 ) {
                     self.active_tab = ActiveTab::Audit;
+                }
+                if nav_button(
+                    ui,
+                    "📒 Tài khoản & Bảo trì",
+                    self.active_tab == ActiveTab::AccountsNotes,
+                ) {
+                    self.active_tab = ActiveTab::AccountsNotes;
                 }
                 if nav_button(
                     ui,
@@ -3079,6 +3101,162 @@ impl LabAdminApp {
         );
         count
     }
+    fn render_accounts_notes(&mut self, ui: &mut egui::Ui) {
+        ui.heading(
+            RichText::new("📒 Tài khoản Nội bộ, Nhật ký Admin & Ghi chú Bảo trì Máy")
+                .size(21.0)
+                .strong()
+                .color(Color32::WHITE),
+        );
+        ui.label(
+            RichText::new("Tài khoản lưu tại data/accounts/ | Nhật ký hoạt động tại data/admin_notes/accounts/ | Ghi chú máy tại data/admin_notes/machines/")
+                .size(12.0)
+                .color(Color32::from_rgb(148, 163, 184)),
+        );
+        ui.add_space(10.0);
+
+        let (accounts, activities, mut machine_list, all_notes) = {
+            let st = self.state.lock().unwrap();
+            let mut mlist: Vec<(String, String)> = vec![(
+                state::HOST_PC_ID.to_string(),
+                format!("{} (Máy chủ Hub)", st.host_name),
+            )];
+            for m in st.db.machines.values() {
+                mlist.push((m.id.clone(), m.name.clone()));
+            }
+            let mut notes = Vec::new();
+            for list in st.machine_notes.values() {
+                notes.extend(list.clone());
+            }
+            (
+                st.accounts.clone(),
+                st.account_activities.clone(),
+                mlist,
+                notes,
+            )
+        };
+        machine_list.sort_by(|a, b| a.1.cmp(&b.1));
+
+        ui.columns(2, |cols| {
+            cols[0].group(|ui| {
+                ui.label(RichText::new("👤 Danh sách Tài khoản Nội bộ").strong().color(Color32::WHITE));
+                if ui.button("Xem nhật ký tất cả tài khoản").clicked() {
+                    self.selected_account_filter.clear();
+                }
+                egui::ScrollArea::vertical().id_salt("acc_list").max_height(160.0).show(ui, |ui| {
+                    if accounts.is_empty() {
+                        ui.label(RichText::new("Chưa có tài khoản nào tự đăng ký.").color(Color32::GRAY));
+                    }
+                    for acc in &accounts {
+                        let label = format!("{} (@{}) • SĐT: {}", acc.full_name, acc.username, acc.phone);
+                        if ui.selectable_label(self.selected_account_filter == acc.username, label).clicked() {
+                            self.selected_account_filter = acc.username.clone();
+                        }
+                    }
+                });
+
+                ui.separator();
+                let title = if self.selected_account_filter.is_empty() {
+                    "🕒 Nhật ký hoạt động (Tất cả)".to_string()
+                } else {
+                    format!("🕒 Nhật ký hoạt động (@{})", self.selected_account_filter)
+                };
+                ui.label(RichText::new(title).strong().color(Color32::from_rgb(56, 189, 248)));
+                egui::ScrollArea::vertical().id_salt("acc_logs").max_height(260.0).show(ui, |ui| {
+                    for log in activities
+                        .iter()
+                        .filter(|e| self.selected_account_filter.is_empty() || e.username == self.selected_account_filter)
+                        .take(100)
+                    {
+                        ui.label(
+                            RichText::new(format!(
+                                "[{}] @{} ({}) • {} -> {}: {}",
+                                log.time, log.username, log.full_name, log.action, log.target, log.detail
+                            ))
+                            .size(11.5)
+                            .color(Color32::from_rgb(203, 213, 225)),
+                        );
+                    }
+                });
+            });
+
+            cols[1].group(|ui| {
+                ui.label(RichText::new("🔧 Thêm Ghi chú Bảo trì / Thay thế Linh kiện").strong().color(Color32::WHITE));
+                egui::ComboBox::from_label("Chọn máy")
+                    .selected_text(
+                        machine_list
+                            .iter()
+                            .find(|(id, _)| id == &self.note_machine_id)
+                            .map(|(_, n)| n.as_str())
+                            .unwrap_or(&self.note_machine_id),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &machine_list {
+                            ui.selectable_value(&mut self.note_machine_id, id.clone(), name);
+                        }
+                    });
+                egui::ComboBox::from_label("Tình trạng")
+                    .selected_text(&self.note_status_input)
+                    .show_ui(ui, |ui| {
+                        for st_opt in ["Bình thường", "Cần kiểm tra", "Đang bảo trì", "Cần thay linh kiện"] {
+                            ui.selectable_value(&mut self.note_status_input, st_opt.to_string(), st_opt);
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    ui.label("Thông tin máy:");
+                    ui.text_edit_singleline(&mut self.note_info_input);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Mốc lịch bảo trì:");
+                    ui.text_edit_singleline(&mut self.note_date_input);
+                });
+                ui.label("Chi tiết bảo trì / linh kiện:");
+                ui.text_edit_multiline(&mut self.note_parts_input);
+                if ui.button("💾 Lưu ghi chú máy").clicked() {
+                    if self.note_info_input.trim().is_empty() && self.note_parts_input.trim().is_empty() {
+                        self.show_toast("Vui lòng nhập thông tin hoặc ghi chú linh kiện!", true);
+                    } else {
+                        {
+                            let mut st = self.state.lock().unwrap();
+                            let admin_u = st.config.admin_username.clone();
+                            st.upsert_machine_note(
+                                &self.note_machine_id,
+                                None,
+                                &self.note_info_input,
+                                &self.note_status_input,
+                                &self.note_date_input,
+                                &self.note_parts_input,
+                                &admin_u,
+                                "Quản trị viên",
+                            );
+                        }
+                        self.note_info_input.clear();
+                        self.note_date_input.clear();
+                        self.note_parts_input.clear();
+                        self.show_toast("Đã lưu ghi chú bảo trì máy!", false);
+                    }
+                }
+
+                ui.separator();
+                ui.label(RichText::new("📋 Danh sách Ghi chú Bảo trì Các Máy").strong().color(Color32::from_rgb(250, 204, 21)));
+                egui::ScrollArea::vertical().id_salt("machine_notes_scroll").max_height(220.0).show(ui, |ui| {
+                    if all_notes.is_empty() {
+                        ui.label(RichText::new("Chưa có ghi chú bảo trì nào.").color(Color32::GRAY));
+                    }
+                    for n in &all_notes {
+                        ui.label(
+                            RichText::new(format!(
+                                "• {} | {} | Lịch: {} | {} | {} ({})",
+                                n.machine_name, n.status, n.scheduled_date, n.info, n.parts_note, n.updated_at
+                            ))
+                            .size(11.5)
+                            .color(Color32::from_rgb(226, 232, 240)),
+                        );
+                    }
+                });
+            });
+        });
+    }
 }
 
 impl eframe::App for LabAdminApp {
@@ -3110,6 +3288,7 @@ impl eframe::App for LabAdminApp {
                 ActiveTab::Scanner => self.render_scanner(ui),
                 ActiveTab::Deploy => self.render_deploy(ctx, ui),
                 ActiveTab::Audit => self.render_audit(ui),
+                ActiveTab::AccountsNotes => self.render_accounts_notes(ui),
                 ActiveTab::Security => self.render_security(ui),
             });
 
